@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import httpx
 
+from ..providers._http import ascii_api_key
 from .structured import answers, levels, validate
 
 
@@ -60,7 +61,9 @@ class JevDecider:
         if not questions:
             return []
         validate(questions)
-        key = self.api_key or os.environ["OPENROUTER_API_KEY" if self.openrouter else "TYPESAFE_API_KEY"]
+        env_name = "OPENROUTER_API_KEY" if self.openrouter else "TYPESAFE_API_KEY"
+        label = "OpenRouter" if self.openrouter else "TypeSafe"
+        key = ascii_api_key(self.api_key or os.environ.get(env_name), label, env_name)
         start = perf_counter()
         evidence = {"text": text, "context": state or {}}
         body = {"model": self.model, "state": evidence, "questions": systemone_questions(questions)}

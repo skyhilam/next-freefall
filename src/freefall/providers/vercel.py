@@ -63,7 +63,7 @@ class VercelProvider(OpenAICompatibleProvider):
     vendor = "vercel"
 
     def headers(self) -> dict[str, str]:
-        if not self._key:
+        if not (self._key or "").strip():
             raise ProviderError(f"no Vercel AI Gateway key (set {KEY_ENV})")
         return super().headers()
 

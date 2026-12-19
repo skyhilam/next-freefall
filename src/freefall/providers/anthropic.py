@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import AsyncIterator, Sequence
 
-from ._http import sse_json
+from ._http import ascii_api_key, sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 API_VERSION = "2023-06-01"
@@ -50,10 +50,9 @@ class AnthropicProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
-        if not self._key:
-            raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
+        key = ascii_api_key(self._key, "Anthropic", "ANTHROPIC_API_KEY")
         self.timing = StreamTiming()
-        headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
+        headers = {"x-api-key": key, "anthropic-version": API_VERSION, "content-type": "application/json"}
         payload = build_payload(self.model, messages, images, max_tokens)
         async for ev in sse_json(
             f"{self.base_url}/messages",

@@ -411,6 +411,44 @@ def client_to_session(at, frame):
     return at + (frame.t - client_ts)
 
 
+NOT_CONFIRMED_SUFFIX = " (not confirmed)"
+
+
+def action_name(cmd: Command) -> str:
+    """Name a command without echoing typed text, URLs or arguments that
+    may hold private data."""
+    if cmd.verb == "el_type":
+        return f"type #{cmd.args['el']}"
+    if cmd.verb == "el_press":
+        return f"press #{cmd.args['el']}"
+    if cmd.verb == "el_focus":
+        return f"focus #{cmd.args['el']}"
+    if cmd.verb == "press":
+        return "press " + "+".join(cmd.args["keys"])
+    return cmd.verb
+
+
+def stop_reason(cmd: Command, error: object, reason: object) -> str:
+    """Plain, non-private reason why a refused or failed command stopped the task."""
+    from ..redact import redact
+
+    what = action_name(cmd)
+    if isinstance(error, str) and error.strip():
+        err = error.strip()
+        if err.startswith("denied:"):
+            reason = reason or err.removeprefix("denied:").strip()
+        else:
+            clean = " ".join(redact(err).split())[:160]
+            return f"{what} failed ({clean})"
+    why = " ".join(redact(str(reason or "")).split())
+    if why.endswith(NOT_CONFIRMED_SUFFIX):
+        base = why[: -len(NOT_CONFIRMED_SUFFIX)].strip()
+        return f"{what} was not confirmed ({base})"[:200] if base else f"{what} was not confirmed"
+    if why:
+        return f"{what} denied by safety gate ({why})"[:200]
+    return f"{what} denied by safety gate"
+
+
 class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
@@ -569,7 +607,7 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                self.killswitch.trigger(stop_reason(cmd, error, timing.extra.get("reason")))
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
@@ -608,7 +646,7 @@ class SessionBrain(Brain):
             self._recoveries += 1
             self.feedback.append(why)
         else:
-            self.killswitch.trigger("command failed or denied")
+            self.killswitch.trigger("type failed (too long for Windows Drive)")
         return True
 
     async def report(self, timing):

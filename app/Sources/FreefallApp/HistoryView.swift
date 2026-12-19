@@ -62,7 +62,8 @@ struct HistoryView: View {
 
     func row(_ t: TaskRecord) -> some View {
         HStack(spacing: 8) {
-            StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed)
+            StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed,
+                      preview: t.state != "active" && t.previewed)
             VStack(alignment: .leading, spacing: 1) {
                 Text(t.title).font(T.body).lineLimit(1)
                 Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)
@@ -113,13 +114,21 @@ struct HistoryView: View {
         .background(P.surface)
     }
 
+    static func metaLine(_ t: TaskRecord, day: String, time: String, waited: Double) -> String {
+        let modeLabel = t.isDryRun ? "Dry-run preview (nothing executed)" : t.mode.capitalized
+        let actionWord = t.isDryRun
+            ? (t.steps.count == 1 ? "1 planned action" : "\(t.steps.count) planned actions")
+            : (t.steps.count == 1 ? "1 action" : "\(t.steps.count) actions")
+        var s = "\(day) \(time) · \(modeLabel) · \(actionWord) · \(String(format: "%.1f s", t.duration))"
+        if waited > 0 { s += String(format: ", %.1f s of it waiting for you", waited / 1000) }
+        return s
+    }
+
     func meta(_ t: TaskRecord, waited: Double) -> String {
         let cal = Calendar.current
         let day = cal.isDateInToday(t.started) ? "Today" : cal.isDateInYesterday(t.started) ? "Yesterday"
             : t.started.formatted(.dateTime.day().month(.abbreviated))
-        var s = "\(day) \(t.started.formatted(date: .omitted, time: .shortened)) · \(t.mode.capitalized) · \(t.steps.count) actions · \(String(format: "%.1f s", t.duration))"
-        if waited > 0 { s += String(format: ", %.1f s of it waiting for you", waited / 1000) }
-        return s
+        return Self.metaLine(t, day: day, time: t.started.formatted(date: .omitted, time: .shortened), waited: waited)
     }
 
     static let clockNames = ["See", "Send", "Think", "Act", "App", "Check"]

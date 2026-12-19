@@ -50,7 +50,7 @@ def _scrub_url_credentials(match: re.Match[str]) -> str:
 
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Authorization: Bearer <token>, Basic <token>
-    (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
+    (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-*•●·…]{6,}", re.I), r"\1 " + MARK),
     # Authorization: <scheme> <token> — scrub the token, keep the scheme word, so
     # the value pattern below cannot eat the scheme and leave the token plain.
     (re.compile(r"(authorization\"?\s*[:=]\s*\"?" + _AUTH_SCHEMES + r"\s+)[^\s\"',;&}]{6,}", re.I), r"\1" + MARK),
@@ -98,13 +98,13 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
         r"\1" + MARK,
     ),
     # OpenAI, OpenRouter, Anthropic, DashScope style: sk-..., sk-or-v1-..., sk-ant-...
-    (re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"), MARK),
+    (re.compile(r"\bsk-[A-Za-z0-9_\-*•●·…]{8,}"), MARK),
     # Slack tokens: xoxb- (bot), xoxp- (user), xoxa-, xoxo-, xoxs-, xoxr-
     (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{8,}"), MARK),
     # Vercel AI Gateway keys
-    (re.compile(r"\bvck_[A-Za-z0-9_\-]{16,}"), MARK),
+    (re.compile(r"\bvck_[A-Za-z0-9_\-*•●·…]{16,}"), MARK),
     # Google API keys
-    (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
+    (re.compile(r"\bAIza[0-9A-Za-z_\-*•●·…]{30,}"), MARK),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK),
 ]
@@ -178,7 +178,7 @@ def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
 # part of a key: "gsk_ab12****************wxyz"). "+", "/" and "=" belong to
 # the run too: a base64 secret (an Azure AccountKey, an AWS secret key) must be
 # scrubbed whole, not in pieces around each "/" with half of it left visible.
-_KEYISH_RUN = re.compile(r"(?<![A-Za-z0-9_\-*+/=])[A-Za-z0-9_\-*+/=]{12,}(?![A-Za-z0-9_\-*+/=])")
+_KEYISH_RUN = re.compile(r"(?<![A-Za-z0-9_\-*+/=•●·…])[A-Za-z0-9_\-*+/=•●·…]{12,}(?![A-Za-z0-9_\-*+/=•●·…])")
 _LONG_PIECE = 16  # a key's random part; model ids, UUIDs and dates split shorter
 _BASE64_MIN = 20  # alphanumerics in a base64 secret (AWS: 40, Azure AccountKey: 86)
 
@@ -230,9 +230,9 @@ def _scrub_keyish(match: re.Match[str]) -> str:
     run = match.group(0)
     if _is_support_id(match):
         return run
-    if "****" in run and re.search(r"[A-Za-z0-9]", run):
+    if any(m in run for m in ("****", "•••", "●●●", "···", "…")) and re.search(r"[A-Za-z0-9]", run):
         return MARK  # a masked key: what is left of it still identifies it
-    if any(_looks_random(p) for p in re.split(r"[-_*+/=]", run)):
+    if any(_looks_random(p) for p in re.split(r"[-_*+/=•●·…]", run)):
         return MARK
     if any(c in run for c in "+/=") and _looks_base64(run):
         return MARK

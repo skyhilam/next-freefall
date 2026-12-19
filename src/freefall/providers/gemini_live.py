@@ -26,6 +26,7 @@ from websockets.exceptions import ConnectionClosed
 
 from ..config import ws_proxy
 from ..redact import redact
+from ._http import ascii_api_key
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 DEFAULT_MODEL = "gemini-4-live"
@@ -251,13 +252,14 @@ class GeminiLiveSession:
 
     async def connect(self, timing: StreamTiming | None = None) -> None:
         """Open the WebSocket, send `setup`, and wait for `setupComplete`."""
+        key = ascii_api_key(self._key, "Gemini", "GEMINI_API_KEY")
         self._closed = False
         url = build_ws_url(self.base_url)
         ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None
         self._ws_cm = connect(
             url,
             ssl=ssl_ctx,
-            additional_headers={"x-goog-api-key": self._key},
+            additional_headers={"x-goog-api-key": key},
             proxy=ws_proxy(url),
         )
         self._ws = await self._ws_cm.__aenter__()
@@ -661,12 +663,11 @@ class GeminiLiveProvider:
         max_tokens: int | None = None,
     ) -> GeminiLiveSession:
         """Create a persistent `GeminiLiveSession` async context manager."""
-        if not self._key:
-            raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
+        key = ascii_api_key(self._key, "Gemini", "GEMINI_API_KEY")
         session_state = self.state if self.persist_resumption else LiveSessionState()
         return GeminiLiveSession(
             model=self.model,
-            api_key=self._key,
+            api_key=key,
             base_url=self.base_url,
             config=self.config,
             system_instruction=system_instruction,
@@ -698,8 +699,7 @@ class GeminiLiveProvider:
         """Run one Live turn: send screen frames (<= 1 fps), messages, and optional
         mic PCM audio chunks, yielding text deltas as soon as they arrive.
         """
-        if not self._key:
-            raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
+        ascii_api_key(self._key, "Gemini", "GEMINI_API_KEY")
 
         self.timing = StreamTiming()
         system_instruction = "\n\n".join(m.content for m in messages if m.role == "system" and m.content)

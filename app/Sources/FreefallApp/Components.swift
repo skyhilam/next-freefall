@@ -87,23 +87,29 @@ extension InputMode {
 struct StepGlyph: View {
     let status: Step.Status
     var time: Double = 0
+    var preview = false
     var body: some View {
         ZStack {
-            switch status {
-            case .done:
-                Circle().fill(P.canopySoft)
-                Image(systemName: "checkmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(P.canopy)
-            case .active:
-                Circle().fill(P.canopySoft)
-                Circle().fill(P.canopy).frame(width: 6, height: 6)
-                    .opacity(Theme.Motion.reduce ? 1 : 0.5 + 0.5 * cos(time * 4))
-            case .waiting:
-                Circle().stroke(P.hold, lineWidth: 2).padding(2)
-            case .todo:
-                Circle().stroke(P.ink3, lineWidth: 1).padding(1.5)
-            case .failed:
-                Circle().fill(P.cutaway.opacity(0.14))
-                Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(P.cutaway)
+            if preview {
+                Circle().stroke(P.ink2, lineWidth: 1.2).padding(1.5)
+                Image(systemName: "eye").font(.system(size: 7.5, weight: .semibold)).foregroundStyle(P.ink2)
+            } else {
+                switch status {
+                case .done:
+                    Circle().fill(P.canopySoft)
+                    Image(systemName: "checkmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(P.canopy)
+                case .active:
+                    Circle().fill(P.canopySoft)
+                    Circle().fill(P.canopy).frame(width: 6, height: 6)
+                        .opacity(Theme.Motion.reduce ? 1 : 0.5 + 0.5 * cos(time * 4))
+                case .waiting:
+                    Circle().stroke(P.hold, lineWidth: 2).padding(2)
+                case .todo:
+                    Circle().stroke(P.ink3, lineWidth: 1).padding(1.5)
+                case .failed:
+                    Circle().fill(P.cutaway.opacity(0.14))
+                    Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(P.cutaway)
+                }
             }
         }
         .frame(width: 16, height: 16)

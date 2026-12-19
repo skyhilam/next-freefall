@@ -59,11 +59,33 @@ struct PillFrameKey: PreferenceKey {
 /// Everything drawn on one screen: ink, trail, ripple, buddy, bubble, pill.
 struct OverlayRootView: View {
     @ObservedObject var model: BuddyModel
+    let displayID: CGDirectDisplayID
     /// Quartz origin of this screen (global points, top-left).
     let origin: CGPoint
     let size: CGSize
+    var onPillFrame: (CGDirectDisplayID, CGRect?) -> Void = { _, _ in }
 
     func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - origin.x, y: p.y - origin.y) }
+
+    /// Keeps the pill inside `screenSize`, flipping above the buddy near the
+    /// bottom edge and clamping horizontally so Cancel / Now stay on screen.
+    static func pillPosition(buddyCenter: CGPoint, screenSize: CGSize,
+                             maxHalfWidth: CGFloat = 240, halfHeight: CGFloat = 20, margin: CGFloat = 10) -> CGPoint {
+        let gap = Theme.Buddy.pillGap + 15
+        let belowY = buddyCenter.y + gap
+        let maxY = screenSize.height - halfHeight - margin
+        let minY = halfHeight + margin
+        let y: CGFloat
+        if belowY <= maxY {
+            y = max(minY, belowY)
+        } else {
+            y = min(maxY, max(minY, buddyCenter.y - gap))
+        }
+        let minX = min(maxHalfWidth + margin, screenSize.width / 2)
+        let maxX = max(screenSize.width - maxHalfWidth - margin, screenSize.width / 2)
+        let x = min(max(buddyCenter.x, minX), maxX)
+        return CGPoint(x: x, y: y)
+    }
 
     var body: some View {
         let pose = model.pose
@@ -109,19 +131,23 @@ struct OverlayRootView: View {
                         .position(x: x, y: center.y)
                         .allowsHitTesting(false)
                 }
-                // Pill: centred on the body centre, its centre 22 pt + half height below it.
+            }
+            if (model.visible || model.confirm != nil) && onThisScreen {
+                // Pill: clamped inside this screen so Cancel / Now stay reachable.
+                let pillPos = Self.pillPosition(buddyCenter: center, screenSize: size)
                 PillContent(model: model, time: pose.time)
                     .background(GeometryReader { g in
                         Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
                     })
                     .frame(width: 600, height: 60)
-                    .position(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
+                    .position(x: pillPos.x, y: pillPos.y)
             }
         }
         .coordinateSpace(name: "overlay")
         .frame(width: size.width, height: size.height)
         .onPreferenceChange(PillFrameKey.self) { r in
-            model.pillRect = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
+            let global = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
+            onPillFrame(displayID, global)
         }
         .accessibilityHidden(model.confirm == nil)
     }
@@ -222,9 +248,19 @@ public final class OverlayController {
     public let model: BuddyModel
     /// The drawing layer: shapes, ink and the answer card (DrawOverlay.swift).
     public let drawing = DrawOverlayController()
+    private(set) var pillRects: [CGDirectDisplayID: CGRect] = [:]
     var panels: [OverlayPanel] = []
     var timer: Timer?
     var observer: NSObjectProtocol?
+
+    func updatePillRect(displayID: CGDirectDisplayID, rect: CGRect?) {
+        if let rect, !rect.isNull, !rect.isEmpty {
+            pillRects[displayID] = rect
+        } else {
+            pillRects.removeValue(forKey: displayID)
+        }
+        model.pillRect = pillRects.values.first
+    }
 
     public init(model: BuddyModel = BuddyModel()) {
         self.model = model
@@ -251,6 +287,8 @@ public final class OverlayController {
         timer?.invalidate()
         timer = nil
         panels.forEach { $0.orderOut(nil) }
+        pillRects.removeAll()
+        model.pillRect = nil
         OwnWindows.setTakingClicks([])
         drawing.hide()
     }
@@ -273,11 +311,16 @@ public final class OverlayController {
             p.orderOut(nil)
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
         }
+        pillRects.removeAll()
+        model.pillRect = nil
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
             let b = CGDisplayBounds(id)
-            let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size))
+            let host = NSHostingView(rootView: OverlayRootView(model: model, displayID: id, origin: b.origin, size: b.size,
+                                                               onPillFrame: { [weak self] id, r in
+                                                                   self?.updatePillRect(displayID: id, rect: r)
+                                                               }))
             p.contentView = host
             p.orderFrontRegardless()
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)

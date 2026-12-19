@@ -17,7 +17,7 @@ from typing import Any, AsyncIterator, Mapping, Sequence
 
 from ..act.keys import normalize_key
 from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS
-from ._http import sse_json
+from ._http import ascii_api_key, sse_json
 from .gemini import output_budget
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 from .gemini import _drop_thinking_for_retry, default_thinking
@@ -456,13 +456,12 @@ class GeminiComputerUseProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
-        if not self._key:
-            raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
+        key = ascii_api_key(self._key, "Gemini", "GEMINI_API_KEY")
 
         width = images[-1].width if images else self.default_width
         height = images[-1].height if images else self.default_height
         url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
-        headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
+        headers = {"x-goog-api-key": key, "content-type": "application/json"}
 
         self.timing = StreamTiming()
         payload = build_payload(

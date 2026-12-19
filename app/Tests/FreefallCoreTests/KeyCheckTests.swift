@@ -110,4 +110,22 @@ import Testing
         #expect(Disclosure.baseURL(vendor: "openai", env: [:], configText: "base_urls.openai = \"https://dot.example\"")
             == "https://dot.example")
     }
+
+    @Test func nonASCIIOrSpacedKeysAreRejectedBeforeAnyNetworkCheck() async {
+        let masked = "sk-" + "pro" + String(repeating: "\u{2022}", count: 20) + "tail42"
+        let smartQuoted = "sk-" + "test" + "\u{201C}quoted\u{201D}"
+        let spaced = "sk-" + "test" + " with space"
+        for bad in [masked, smartQuoted, spaced] {
+            #expect(KeyCheck.keyIssue(bad) != nil)
+            #expect(KeyCheck.request(provider: "OpenAI", key: bad) == nil)
+            var sent = 0
+            let verdict = await KeyCheck.check(provider: "OpenAI", key: bad, baseURL: "https://gateway.example/v1") { _ in
+                sent += 1
+                return 200
+            }
+            #expect(sent == 0)
+            #expect(!verdict.saves)
+        }
+        #expect(KeyCheck.keyIssue("sk-" + "valid-ascii-123") == nil)
+    }
 }

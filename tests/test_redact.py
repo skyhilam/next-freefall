@@ -215,3 +215,18 @@ def test_ollama_api_key_is_scrubbed_from_provider_errors(mock, monkeypatch):
     mock(lambda r: httpx.Response(401, json={"error": {"message": f"bad key {odd_ollama}"}}))
     err = fail_with(get_provider("ollama:llava", Config()))
     assert odd_ollama not in err and MARK in err
+
+
+def test_masked_unicode_bullet_keys_scrub_prefix_and_unmasked_tail():
+    from freefall.redact import redact_provider_text
+
+    samples = [
+        ("Authorization: Bearer " + "sk-" + "pro" + ("\u2022" * 20) + "tail99", "tail99"),
+        ("sk-" + "proj-" + ("\u2022" * 12) + "abcd1234", "abcd1234"),
+        ("gsk_ab12" + ("\u2022" * 12) + "wxyz9876", "wxyz9876"),
+    ]
+    for sample, tail in samples:
+        out = redact_provider_text(sample)
+        assert MARK in out
+        assert tail not in out
+        assert "\u2022" not in out

@@ -285,6 +285,10 @@ extension OnboardingView {
                     }
                 }
             }
+            if let issue = keyDraft.invalidReason {
+                Label(issue, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(OB.ink)
+            }
             if keyDraft.saveFailed {
                 Label("Could not save to Keychain. Try again.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(OB.ink)

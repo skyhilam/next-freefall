@@ -481,3 +481,66 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+@pytest.mark.parametrize(
+    "spec, env_var",
+    [
+        ("anthropic:claude-haiku-5-5", "ANTHROPIC_API_KEY"),
+        ("gemini:gemini-3.1-flash-lite", "GEMINI_API_KEY"),
+        ("gemini-computer-use:gemini-4-neon", "GEMINI_API_KEY"),
+        ("openrouter:test/model", "OPENROUTER_API_KEY"),
+        ("deepseek:deepseek-flash", "DEEPSEEK_API_KEY"),
+        ("vercel:test/model", "AI_GATEWAY_API_KEY"),
+        ("ollama:llava", "OLLAMA_API_KEY"),
+    ],
+)
+def test_non_ascii_api_keys_are_rejected_across_providers_without_touching_transport(
+    mock, monkeypatch, spec, env_var
+):
+    seen = mock(lambda r: sse([]))
+    masked = "sk-" + "pro" + ("\u2022" * 20) + "tail77"
+    monkeypatch.setenv(env_var, masked)
+    with pytest.raises(ProviderError) as exc_info:
+        collect(get_provider(spec, Config()), images=())
+    assert seen == []
+    assert exc_info.value.status == 401
+    assert exc_info.value.__cause__ is None
+    msg = str(exc_info.value)
+    assert "non-ASCII" in msg
+    for fragment in ("sk-pro", "\u2022", "tail77"):
+        assert fragment not in msg
+
+
+def test_ensure_ascii_headers_rejects_non_ascii_custom_header_without_echoing_value(mock):
+    seen = mock(lambda r: sse([]))
+    secret_val = "非ASCII機密值"
+    with pytest.raises(ProviderError) as custom_err:
+        asyncio.run(
+            anext(
+                _http.sse_json(
+                    "https://example.invalid/v1/chat",
+                    headers={"x-custom-test": secret_val},
+                    payload={"msg": "你好"},
+                )
+            )
+        )
+    assert seen == []
+    assert "x-custom-test" in str(custom_err.value)
+    assert secret_val not in str(custom_err.value)
+
+    masked = "sk-" + "pro" + ("\u2022" * 20) + "tail88"
+    with pytest.raises(ProviderError) as auth_err:
+        asyncio.run(
+            anext(
+                _http.sse_json(
+                    "https://example.invalid/v1/chat",
+                    headers={"Authorization": f"Bearer {masked}"},
+                    payload={"msg": "你好"},
+                )
+            )
+        )
+    assert seen == []
+    assert auth_err.value.status == 401
+    for fragment in ("sk-pro", "\u2022", "tail88"):
+        assert fragment not in str(auth_err.value)

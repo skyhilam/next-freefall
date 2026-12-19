@@ -260,3 +260,59 @@ class AdapterTests(IsolatedAsyncioTestCase):
             stream = OpenAIResponses(api_key="fake-test-key").stream([Message("user", "Hello")])
             with self.assertRaisesRegex(ProviderError, "HTTP 503"):
                 await anext(stream)
+
+    async def test_responses_non_ascii_key_is_rejected_before_connection_without_echoing_key(self):
+        from freefall.redact import error_text
+
+        masked = "sk-" + "pro" + ("\u2022" * 20) + "tail42"  # positions 13-32 in "Bearer " + masked
+        with (
+            patch("httpx.AsyncClient") as client,
+            patch("freefall.decide.openai_decisions.client") as decide_client,
+            patch("freefall.providers.openai_realtime.connect") as ws_connect,
+        ):
+            with self.assertRaises(ProviderError) as resp_err:
+                await anext(OpenAIResponses("gpt-6.3-astra", api_key=masked).stream([Message("user", "請檢查畫面")]))
+            with self.assertRaises(ProviderError) as dec_err:
+                await OpenAIDecisions(api_key=masked).decide(QUESTIONS[:1], text="測試")
+            with self.assertRaises(ProviderError) as rt_err:
+                await anext(OpenAIRealtime("gpt-realtime-2.1", api_key=masked).stream([Message("user", "測試")]))
+
+            client.assert_not_called()
+            decide_client.assert_not_called()
+            ws_connect.assert_not_called()
+
+        for ctx in (resp_err, dec_err, rt_err):
+            exc = ctx.exception
+            self.assertEqual(exc.status, 401)
+            self.assertIsNone(exc.__cause__)
+            for text in (str(exc), error_text(exc)):
+                self.assertIn("non-ASCII", text)
+                for fragment in ("sk-pro", "\u2022", "tail42"):
+                    self.assertNotIn(fragment, text)
+
+    async def test_responses_streams_non_ascii_utf8_prompt_and_reply(self):
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield 'data: {"type":"response.output_text.delta","delta":"done \\"已完成測試\\"\\n"}\n\n'.encode("utf-8")
+                yield (
+                    b'data: {"type":"response.completed","response":{"usage":{"input_tokens":5,"output_tokens":4}}}\n\n'
+                )
+
+        seen = []
+
+        def handle(request):
+            seen.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, stream=Stream())
+
+        key = "sk-" + "test-ascii"
+        with mock_http(handle):
+            chunks = [
+                c
+                async for c in OpenAIResponses("gpt-6.3-astra", api_key=key).stream(
+                    [Message("user", "請檢查視窗標題 🙂")],
+                    tools=[ToolSpec("check", "檢查工具")],
+                )
+            ]
+        self.assertEqual("".join(chunks), 'done "已完成測試"\n')
+        self.assertEqual(seen[0]["input"][0]["content"], "請檢查視窗標題 🙂")
+        self.assertEqual(seen[0]["tools"][0]["description"], "檢查工具")

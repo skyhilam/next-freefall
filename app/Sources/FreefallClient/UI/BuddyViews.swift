@@ -213,6 +213,17 @@ public struct ConfirmPill: View {
         self.onCancel = onCancel
     }
 
+    public static let maxSummaryChars = 64
+
+    /// Single-line, bounded summary so a long `type "..."` never stretches the
+    /// fixedSize pill past the screen edges and pushes Cancel / Now off screen.
+    public static func displaySummary(_ raw: String, limit: Int = maxSummaryChars) -> String {
+        let single = raw.split(whereSeparator: \.isNewline).joined(separator: " ↵ ")
+            .split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+        guard single.count > limit else { return single }
+        return String(single.prefix(max(1, limit - 1))) + "…"
+    }
+
     public var body: some View {
         let secs = Int(remaining.rounded(.up))
         HStack(spacing: 8) {
@@ -224,7 +235,7 @@ public struct ConfirmPill: View {
                 Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
             .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
+            Text(Self.displaySummary(summary)).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
             Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button("Cancel", action: onCancel)
@@ -247,7 +258,7 @@ public struct ConfirmPill: View {
     }
 
     /// A click, or a key on the focused button (full keyboard access).
-    static func buttonSource() -> BuddyModel.ConfirmSource {
+    public static func buttonSource() -> BuddyModel.ConfirmSource {
         switch (NSApp as NSApplication?)?.currentEvent?.type {
         case .keyDown?, .keyUp?: return .key
         default: return .click

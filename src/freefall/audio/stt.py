@@ -31,7 +31,7 @@ from typing import Protocol
 import httpx
 
 from ..config import Config, split_spec
-from ..providers._http import _safe_error_text, client
+from ..providers._http import _safe_error_text, ascii_api_key, client
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
 
 LOCAL_VENDOR = "whisper-local"
@@ -147,9 +147,13 @@ class OpenAITranscription:
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
+        headers = {}
+        if self._key and self._key.strip():
+            key = ascii_api_key(self._key, VENDOR_LABELS.get(self.vendor, self.vendor))
+            headers = {"authorization": f"Bearer {key}"}
         resp = await client(self.base_url).post(
             f"{self.base_url}/audio/transcriptions",
-            headers={"authorization": f"Bearer {self._key}"} if self._key else {},
+            headers=headers,
             data=data,
             files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
             timeout=httpx.Timeout(30.0),
@@ -184,6 +188,7 @@ class GeminiTranscription:
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if self.key_missing:
             raise MissingSTTKey(self.name)
+        key = ascii_api_key(self._key, "Gemini", "GEMINI_API_KEY")
         audio_b64 = base64.b64encode(pcm_to_wav(pcm, rate)).decode("ascii")
         payload = {
             "contents": [
@@ -200,7 +205,7 @@ class GeminiTranscription:
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
             f"{self.base_url}/models/{self.model}:generateContent",
-            headers={"x-goog-api-key": self._key, "content-type": "application/json"},
+            headers={"x-goog-api-key": key, "content-type": "application/json"},
             json=payload,
             timeout=httpx.Timeout(30.0),
         )
@@ -363,6 +368,7 @@ class DeepSeekTranscription:
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if self.key_missing:
             raise MissingSTTKey(self.name)
+        key = ascii_api_key(self._key, "DeepSeek", "DEEPSEEK_API_KEY")
         # Checked before upload: a longer recording would only come back as an
         # error after leaving the Mac. (Push to talk can run past 2 minutes.)
         if (seconds := pcm_seconds(pcm, rate)) > self.MAX_SECONDS:
@@ -370,7 +376,7 @@ class DeepSeekTranscription:
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
             f"{self.base_url}/v1/tools/asr",
-            headers={"authorization": f"Bearer {self._key}"},
+            headers={"authorization": f"Bearer {key}"},
             files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
             timeout=httpx.Timeout(30.0),
         )

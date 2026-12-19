@@ -1400,6 +1400,8 @@ class Brain:
         else:
             verdict = await self._finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
+        if verdict.reason:
+            timing.extra["reason"] = verdict.reason
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
         if verdict.risk is not None:
@@ -1453,6 +1455,10 @@ class Brain:
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
+            if verdict.reason:
+                timing.extra["reason"] = verdict.reason
+            else:
+                timing.extra.pop("reason", None)
             timing.extra["risk_backend"] = verdict.backend
             if verdict.risk is not None:
                 timing.extra["risk"] = round(verdict.risk, 3)

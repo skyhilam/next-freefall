@@ -22,7 +22,7 @@ class DeepSeekProvider(OpenAICompatibleProvider):
         self.coordinate_space = NORM1000
 
     def headers(self) -> dict[str, str]:
-        if not self._key:
+        if not (self._key or "").strip():
             raise ProviderError("no DeepSeek API key (set DEEPSEEK_API_KEY)")
         return super().headers()
 

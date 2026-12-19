@@ -303,6 +303,7 @@ struct PopoverView: View {
                         .accessibilityLabel("Stop task")
                     }
                     .padding(.bottom, 8)
+                    PendingConfirmRow(model: state.overlay.model)
                     ZStack(alignment: .topLeading) {
                         Rectangle().fill(P.hairlineStrong).frame(width: 1).padding(.leading, 7.5).padding(.vertical, 8)
                         VStack(alignment: .leading, spacing: 0) {
@@ -345,9 +346,14 @@ struct PopoverView: View {
             }
             ForEach(state.recent) { t in
                 HStack(spacing: 8) {
-                    StepGlyph(status: t.landed ? .done : .failed)
+                    StepGlyph(status: t.landed ? .done : .failed, preview: t.previewed)
                     Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
                     Spacer()
+                    if t.isDryRun {
+                        Text("Preview").font(T.caption).foregroundStyle(P.ink2)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Capsule().fill(P.surfaceSunken))
+                    }
                     Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
                     Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
                 }
@@ -375,5 +381,30 @@ struct PopoverView: View {
         let f = DateFormatter()
         f.dateFormat = "EEE"
         return f.string(from: d)
+    }
+}
+
+struct PendingConfirmRow: View {
+    @ObservedObject var model: BuddyModel
+    var body: some View {
+        if let c = model.confirm {
+            let secs = Int(c.remaining(at: BuddyModel.now).rounded(.up))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Circle().stroke(P.hold, lineWidth: 2).frame(width: 12, height: 12)
+                    Text("Confirm in \(secs) s").font(T.label).foregroundStyle(P.hold)
+                    Spacer()
+                    Button("Cancel") { model.answerConfirm(false) }.buttonStyle(SecondaryButton())
+                    Button("Now") { model.answerConfirm(true, source: ConfirmPill.buttonSource()) }
+                        .buttonStyle(PrimaryButton())
+                }
+                Text(ConfirmPill.displaySummary(c.summary, limit: 96))
+                    .font(T.mono).foregroundStyle(P.ink).lineLimit(2)
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.segment).fill(P.surface))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.segment).stroke(P.hold.opacity(0.6), lineWidth: 1))
+            .padding(.bottom, 6)
+        }
     }
 }

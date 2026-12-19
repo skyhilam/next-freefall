@@ -5,7 +5,7 @@ from time import perf_counter
 
 import httpx
 
-from ..providers._http import client
+from ..providers._http import ascii_api_key, client
 from ..providers.openai_responses import image_part
 from .structured import answers, levels, validate
 
@@ -40,7 +40,7 @@ class OpenAIDecisions:
             "input": [{"role": "user", "content": parts}],
             "questions": [question(q) for q in questions],
         }
-        key = self.api_key or os.environ["OPENAI_API_KEY"]
+        key = ascii_api_key(self.api_key or os.environ.get("OPENAI_API_KEY"), "OpenAI", "OPENAI_API_KEY")
         # Pooled per base URL: risk, step_done and replan questions reuse one
         # warm TLS connection instead of a fresh handshake per call.
         response = await client(self.base_url).post(

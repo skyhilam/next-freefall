@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator, Mapping
+from typing import Any
 
 import httpx
 
@@ -31,6 +32,47 @@ def timeout_for(url: str) -> httpx.Timeout:
 
 
 USER_AGENT = "freefall/0.1"
+SENSITIVE_HEADER_NAMES = frozenset({"authorization", "x-api-key", "x-goog-api-key", "proxy-authorization"})
+_HEADER_ENCODE_ERROR = (
+    "HTTP request header or configuration contains non-ASCII characters; check your API key and proxy settings"
+)
+
+
+def ascii_api_key(key: str | None, label: str, env_hint: str = "") -> str:
+    """Return a trimmed printable ASCII API key token, or raise ProviderError without echoing it."""
+    clean = (key or "").strip()
+    if not clean:
+        raise ProviderError(f"no {label} API key" + (f" (set {env_hint})" if env_hint else ""))
+    if not clean.isascii():
+        raise ProviderError(
+            f"{label} API key contains non-ASCII characters (for example masked dots or smart quotes); "
+            "paste the plain key again in Settings > Models",
+            status=401,
+        )
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in clean):
+        raise ProviderError(
+            f"{label} API key contains spaces or control characters; "
+            "paste the plain key token only in Settings > Models",
+            status=401,
+        )
+    return clean
+
+
+def ensure_ascii_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """Check outgoing HTTP header names and values are ASCII before httpx encodes them."""
+    for name, value in headers.items():
+        if not isinstance(name, str) or not isinstance(value, str):
+            continue
+        if not name.isascii() or not value.isascii():
+            if name.isascii() and name.strip().lower() in SENSITIVE_HEADER_NAMES:
+                raise ProviderError(
+                    "API key header contains non-ASCII characters (for example masked dots or smart quotes); "
+                    "paste the plain key again in Settings > Models",
+                    status=401,
+                )
+            safe_name = name if name.isascii() else "<non-ascii>"
+            raise ProviderError(f"HTTP header {safe_name!r} contains non-ASCII characters and cannot be sent")
+    return dict(headers)
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),
@@ -137,48 +179,56 @@ async def sse_json(
     """POST `payload` and yield each SSE `data:` JSON object as it arrives.
     `model_spec` ("ollama:qwen2.5vl:7b") is named when the server answers 404."""
     c = client(base_url or _origin(url))
-    async with c.stream("POST", url, headers=headers, json=payload) as resp:
-        if timing:
-            timing.mark_headers()
-        if resp.status_code >= 400:
-            body = await resp.aread()
-            text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}"
-            if resp.status_code == 404 and model_spec:
-                text += model_not_found_hint(model_spec)
-            raise ProviderError(
-                text,
-                status=resp.status_code,
-                retry_after=parse_retry_after(resp.headers.get("retry-after")),
-            )
-        pending: list[str] = []
-        async for data in _sse_data(resp):
-            if data is None:
-                if not pending:
-                    continue
-                raw = "\n".join(pending)
-                pending.clear()
-            elif pending:
-                pending.append(data)
-                continue
-            else:
-                # Some compatible servers omit separators between complete objects.
-                raw = data
-            try:
-                event = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                # Only an incomplete first line can continue after a newline.
-                if data is not None and exc.pos == len(raw):
+    checked_headers = ensure_ascii_headers(headers)
+    try:
+        async with c.stream("POST", url, headers=checked_headers, json=payload) as resp:
+            if timing:
+                timing.mark_headers()
+            if resp.status_code >= 400:
+                body = await resp.aread()
+                text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}"
+                if resp.status_code == 404 and model_spec:
+                    text += model_not_found_hint(model_spec)
+                raise ProviderError(
+                    text,
+                    status=resp.status_code,
+                    retry_after=parse_retry_after(resp.headers.get("retry-after")),
+                )
+            pending: list[str] = []
+            async for data in _sse_data(resp):
+                if data is None:
+                    if not pending:
+                        continue
+                    raw = "\n".join(pending)
+                    pending.clear()
+                elif pending:
                     pending.append(data)
-                continue
-            if isinstance(event, dict):
-                yield event
+                    continue
+                else:
+                    # Some compatible servers omit separators between complete objects.
+                    raw = data
+                try:
+                    event = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    # Only an incomplete first line can continue after a newline.
+                    if data is not None and exc.pos == len(raw):
+                        pending.append(data)
+                    continue
+                if isinstance(event, dict):
+                    yield event
+    except UnicodeEncodeError:
+        raise ProviderError(_HEADER_ENCODE_ERROR) from None
 
 
 async def post_json(
     url: str, *, headers: dict[str, str], payload: dict[str, Any], base_url: str = "", timeout: float | None = None
 ) -> dict[str, Any]:
     c = client(base_url or _origin(url))
-    resp = await c.post(url, headers=headers, json=payload, timeout=timeout or timeout_for(url))
+    checked_headers = ensure_ascii_headers(headers)
+    try:
+        resp = await c.post(url, headers=checked_headers, json=payload, timeout=timeout or timeout_for(url))
+    except UnicodeEncodeError:
+        raise ProviderError(_HEADER_ENCODE_ERROR) from None
     if resp.status_code >= 400:
         raise ProviderError(
             f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}",

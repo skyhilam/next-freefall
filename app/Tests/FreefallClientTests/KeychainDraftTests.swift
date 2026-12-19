@@ -31,3 +31,15 @@ import Testing
         return true
     })
 }
+
+@Test func nonASCIIOrMaskedKeyIsRefusedBeforeKeychainWrite() {
+    let masked = "sk-" + "pro" + String(repeating: "\u{2022}", count: 20) + "tail42"
+    var draft = KeychainDraft()
+    draft.value = masked
+    #expect(draft.invalidReason != nil)
+    #expect(!draft.canSave)
+    #expect(!draft.save { _ in
+        Issue.record("Non-ASCII masked key reached the save operation")
+        return true
+    })
+}

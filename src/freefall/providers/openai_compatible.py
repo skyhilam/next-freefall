@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from ..commands import model_space
 from ..config import _is_loopback
 from ..redact import redact_provider_text
-from ._http import sse_json
+from ._http import ascii_api_key, sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 OLLAMA_PORT = 11434
@@ -18,6 +18,7 @@ OLLAMA_PORT = 11434
 # reads `think`. Ollama ignores fields it does not know, so both are sent and
 # whichever this Ollama version reads takes effect.
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
+_VENDOR_LABELS = {"openrouter": "OpenRouter", "deepseek": "DeepSeek", "vercel": "Vercel AI Gateway"}
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -71,8 +72,9 @@ class OpenAICompatibleProvider:
 
     def headers(self) -> dict[str, str]:
         h = {"content-type": "application/json"}
-        if self._key:
-            h["authorization"] = f"Bearer {self._key}"
+        if self._key and self._key.strip():
+            label = _VENDOR_LABELS.get(self.vendor, self.vendor)
+            h["authorization"] = f"Bearer {ascii_api_key(self._key, label)}"
         return h
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:

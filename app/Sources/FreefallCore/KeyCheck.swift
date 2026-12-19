@@ -89,12 +89,26 @@ public enum KeyCheck {
         case none
     }
 
+    /// Format problem with a pasted API key, or nil when empty or valid printable ASCII token.
+    /// Never echoes the key value.
+    public static func keyIssue(_ raw: String) -> String? {
+        let k = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !k.isEmpty else { return nil }
+        if !k.unicodeScalars.allSatisfy(\.isASCII) {
+            return "API keys must use plain ASCII characters only (no masked dots, ellipsis, or smart quotes)."
+        }
+        if k.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }) {
+            return "API keys cannot contain spaces or control characters (paste the key token only)."
+        }
+        return nil
+    }
+
     /// `baseURL`: the custom base URL the brain will use for this provider,
     /// nil or empty for the company's own API.
     public static func plan(provider: String, key: String, baseURL: String? = nil,
                             allowCleartext: Bool = false) -> Plan {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !k.isEmpty, let r = route(provider) else { return .none }
+        guard !k.isEmpty, keyIssue(k) == nil, let r = route(provider) else { return .none }
         let custom = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
         let isCustom = !custom.isEmpty && custom != r.base

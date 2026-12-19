@@ -6,7 +6,7 @@ import re
 from typing import AsyncIterator, Sequence
 
 from ..redact import redact_provider_text
-from ._http import sse_json
+from ._http import ascii_api_key, sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 
@@ -108,10 +108,9 @@ class GeminiProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
-        if not self._key:
-            raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
+        key = ascii_api_key(self._key, "Gemini", "GEMINI_API_KEY")
         url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
-        headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
+        headers = {"x-goog-api-key": key, "content-type": "application/json"}
         self.timing = StreamTiming()
         payload = build_payload(messages, images, max_tokens, self.thinking)
         retried = False

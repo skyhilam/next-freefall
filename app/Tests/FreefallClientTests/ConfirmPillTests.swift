@@ -138,4 +138,53 @@ import FreefallCore
             #expect(OverlayPanel.dropsInjected(type, key))
         }
     }
+
+    @Test func longSummaryIsCappedSoButtonsStayOnScreen() {
+        let long = "type \"" + String(repeating: "測試多行文字\n", count: 80) + "\""
+        let display = ConfirmPill.displaySummary(long)
+        #expect(display.count <= ConfirmPill.maxSummaryChars)
+        #expect(!display.contains("\n"))
+        #expect(display.contains("↵"))
+        #expect(display.hasSuffix("…"))
+    }
+
+    @Test func multiDisplayNullPreferenceNeverClearsActiveDisplayPillRect() {
+        let overlay = OverlayController()
+        let rect = CGRect(x: 100, y: 200, width: 320, height: 40)
+        overlay.updatePillRect(displayID: 1, rect: rect)
+        #expect(overlay.model.pillRect == rect)
+        overlay.updatePillRect(displayID: 2, rect: nil)
+        #expect(overlay.model.pillRect == rect)
+        overlay.updatePillRect(displayID: 1, rect: nil)
+        #expect(overlay.model.pillRect == nil)
+    }
+
+    @Test func pillPositionStaysInsideDisplayNearBottomAndSideEdges() {
+        let screen = CGSize(width: 2560, height: 1440)
+        for center in [CGPoint(x: 2398, y: 1397), CGPoint(x: 12, y: 1435)] {
+            let pos = OverlayRootView.pillPosition(buddyCenter: center, screenSize: screen)
+            #expect(pos.x >= 250 && pos.x <= screen.width - 250)
+            #expect(pos.y >= 30 && pos.y <= screen.height - 30)
+        }
+    }
+
+    @MainActor @Test func dryRunCompletionShowsPreviewLabelOnOverlay() throws {
+        var dryCfg = SessionConfig()
+        dryCfg.mode = .dryRun
+        dryCfg.inputTap = false
+        dryCfg.captureEnabled = false
+        let drySession = ClientSession(config: dryCfg, overlay: OverlayController())
+        drySession.handle(Envelope(type: EventType.taskUpdated, ts: 0,
+                                   data: ["task_id": .string("1"), "state": .string("done"), "title": .string("Test")]))
+        #expect(drySession.overlay?.model.labelText == "Dry run (preview)")
+
+        var bgCfg = SessionConfig()
+        bgCfg.mode = .background
+        bgCfg.inputTap = false
+        bgCfg.captureEnabled = false
+        let bgSession = ClientSession(config: bgCfg, overlay: OverlayController())
+        bgSession.handle(Envelope(type: EventType.taskUpdated, ts: 0,
+                                  data: ["task_id": .string("1"), "state": .string("done"), "title": .string("Test")]))
+        #expect(bgSession.overlay?.model.labelText == "Done")
+    }
 }

@@ -250,6 +250,18 @@ def failure_note(result, message: str) -> str:
     return message
 
 
+DRY_RUN_PREVIEW_NOTE = "Dry run (preview only, nothing executed or verified)"
+
+
+def dry_run_note(summary: str | None) -> str:
+    """The History note of a finished dry-run preview: never reads as an
+    executed or screen-verified run."""
+    claim = " ".join(redact(summary or "").split())
+    if not claim or claim == "done":
+        return DRY_RUN_PREVIEW_NOTE
+    return f"{DRY_RUN_PREVIEW_NOTE}: {claim}"[:300]
+
+
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
 LIVE_TOOL_STOP_WAIT_S = 2.0
 
@@ -294,6 +306,9 @@ class Session:
         # Tasks whose last run ended on a question to the user (public #1164):
         # MCP reports them as needing input, not completed.
         self.asked = set()
+        # Tasks whose last run finished in dry-run (planned only, nothing posted
+        # or verified on screen): MCP reports "preview", never "completed".
+        self.previewed = set()
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
@@ -888,6 +903,7 @@ class Session:
                 else:
                     self.tasks.done(key)
                     self.asked.discard(key)  # the user closed it: no longer waiting
+                    self.previewed.discard(key)
                     if event["type"] == "task.dismiss":
                         self.stopped.add(key)
                     else:
@@ -932,13 +948,20 @@ class Session:
         task.updated schema stays as it is): how a finished task ended.
         "needs_input" when its last run ended on a question to the user (a
         say line, public #1164): the caller should bring the question back,
-        not read the task as done. "completed", "stopped", and None while it
-        is active or queued. state, notes and task_id are unchanged."""
+        not read the task as done. "preview" for a finished dry-run preview
+        (nothing executed or verified), "completed", "stopped", and None while
+        it is active or queued. state, notes and task_id are unchanged."""
         d = self.describe(t)
         if d["state"] == "stopped":
             d["outcome"] = "stopped"
         elif d["state"] == "done":
-            d["outcome"] = "needs_input" if t.id in self.asked else "completed"
+            d["outcome"] = (
+                "needs_input"
+                if t.id in self.asked
+                else "preview"
+                if t.id in self.previewed
+                else "completed"
+            )
         else:
             d["outcome"] = None
         return d
@@ -1140,8 +1163,16 @@ class Session:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
+        self.previewed.discard(t.id)
         self.current = t.id
-        if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
+        if (
+            not routine
+            and user
+            and self.private_capture
+            and "routines" in self.capabilities
+            and not b.cfg.guide
+            and not b.cfg.dry_run
+        ):
             b.recording = Recording(t.title, self.target_app)
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
@@ -1247,23 +1278,39 @@ class Session:
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
+            dry_run = bool(getattr(b.cfg, "dry_run", False))
+            dry_preview = dry_run and result.status in ("done", "unverified")
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
             else:
                 said = " ".join(b.said[-2:])
-                outcome = result.summary or said or result.status
-                if result.status != "done":
+                if dry_preview:
+                    claim = " ".join(redact(result.summary or said or "").split())
                     outcome = (
-                        f"not finished ({result.status}); {outcome}"
-                        if outcome != result.status
-                        else f"not finished ({result.status})"
+                        f"dry-run preview only (nothing executed or verified); planned: {claim}"
+                        if claim and claim != result.status
+                        else "dry-run preview only (nothing executed or verified)"
                     )
+                else:
+                    outcome = result.summary or said or result.status
+                    if result.status != "done":
+                        outcome = (
+                            f"not finished ({result.status}); {outcome}"
+                            if outcome != result.status
+                            else f"not finished ({result.status})"
+                        )
                 self.remember(t, outcome)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
-            if result.status in ("done", "asked"):
+            # In dry-run nothing is executed, so the unchanged screenshot cannot
+            # verify `done`: record it plainly as an unexecuted preview rather
+            # than an error or a verified completion.
+            if dry_preview:
+                self.previewed.add(t.id)
+                self.tasks.note(dry_run_note(result.summary), t.id)
+            elif result.status in ("done", "asked"):
                 self.tasks.note(result.summary or result.status, t.id)
                 if result.status == "asked":
                     self.asked.add(t.id)
@@ -1335,6 +1382,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
+        self.previewed.discard(t.id)
         self.current = t.id
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
@@ -1372,7 +1420,8 @@ class Session:
                 moved = True
                 if ran and intent.kind in ("scroll", "repeat") and not b.cfg.dry_run:
                     moved = await b.screen_moved()
-            self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+            prefix = f"{DRY_RUN_PREVIEW_NOTE}: instant: " if b.cfg.dry_run and ran else "instant: "
+            self.tasks.note(prefix + "; ".join(b.confirmed), t.id)
             if ran and moved is not True:
                 self.stopped.add(t.id)
                 status = "no_change" if moved is False else "unchecked"
@@ -1396,6 +1445,8 @@ class Session:
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
+                if b.cfg.dry_run:
+                    self.previewed.add(t.id)
         except AgentActing as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)

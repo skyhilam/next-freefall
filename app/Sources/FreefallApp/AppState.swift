@@ -34,7 +34,9 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var notes: [String] = []
     var steps: [Step] = []
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
-    var landed: Bool { state == "done" }
+    var isDryRun: Bool { mode == InputMode.dryRun.rawValue || mode == "dryRun" }
+    var landed: Bool { state == "done" && !isDryRun }
+    var previewed: Bool { state == "done" && isDryRun }
 }
 
 /// A request waiting for the brain. A string literal is a typed request.
