@@ -170,4 +170,14 @@ import Testing
         // Every mask rect stays inside the cropped frame.
         for r in rects { #expect(r[0] >= 0 && r[1] >= 0 && r[0] + r[2] <= 872 && r[1] + r[3] <= 576) }
     }
+
+    @Test func sensitiveAppsAreExcludedByDefault() {
+        #expect(CaptureSource.sensitiveBundleIDs.contains("com.apple.Passwords"))
+        #expect(CaptureSource.sensitiveBundleIDs.contains("com.apple.keychainaccess"))
+        #expect(CaptureSource.sensitiveBundleIDs.contains("com.1password.1password"))
+        #expect(CaptureSource.excludedBundleIDs(excludeSensitive: true, extra: ["com.example.vault"])
+            == CaptureSource.sensitiveBundleIDs.union(["com.example.vault"]))
+        #expect(CaptureSource.excludedBundleIDs(excludeSensitive: false, extra: ["com.example.vault"])
+            == ["com.example.vault"])
+    }
 }

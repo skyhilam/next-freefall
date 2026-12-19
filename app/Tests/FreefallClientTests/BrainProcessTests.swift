@@ -368,6 +368,23 @@ import Testing
         #expect(!KeychainStore.has(account: account))
     }
 
+    @Test func readInstallRefusesWorldWritableFile() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ff-install-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appendingPathComponent("brain.json")
+        let payload = try JSONEncoder().encode(BrainLaunch.Install(python: "/usr/bin/python3", root: dir.path))
+        try payload.write(to: file)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        #expect(BrainProcess.readInstall(from: file) == BrainLaunch.Install(python: "/usr/bin/python3", root: dir.path))
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: file.path)
+        #expect(BrainProcess.readInstall(from: file) == nil)
+    }
+
     @Test func keysSkipsMissingAndEmpty() {
         let read: (String) -> String? = { ["A": "x", "B": ""][$0] }
         #expect(KeychainStore.keys(for: ["A", "B", "C"], read: read) == ["A": "x"])

@@ -84,9 +84,17 @@ echo "    brain installed (pinned dependencies)"
 
 # Tell the app where its brain is. Paths only, never keys.
 SUPPORT="$HOME/Library/Application Support/Freefall"
-mkdir -p "$SUPPORT"
-"$VENV/bin/python" -c 'import json, sys; json.dump({"python": sys.argv[1], "root": sys.argv[2]}, open(sys.argv[3], "w"), indent=2)' \
-  "$VENV/bin/python" "$ROOT" "$SUPPORT/brain.json"
+( umask 077; mkdir -p "$SUPPORT" )
+[ ! -L "$SUPPORT" ] && [ ! -L "$SUPPORT/brain.json" ] || fail "$SUPPORT/brain.json must not be a symlink"
+"$VENV/bin/python" -c '
+import json, os, sys, tempfile
+py, root, target = sys.argv[1], sys.argv[2], sys.argv[3]
+fd, tmp = tempfile.mkstemp(prefix=".brain.", suffix=".tmp", dir=os.path.dirname(target))
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    json.dump({"python": py, "root": root}, fh, indent=2)
+os.chmod(tmp, 0o600)
+os.replace(tmp, target)
+' "$VENV/bin/python" "$ROOT" "$SUPPORT/brain.json"
 echo "    recorded in $SUPPORT/brain.json"
 
 # ---------------------------------------------------------------- Swift app

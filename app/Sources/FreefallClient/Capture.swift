@@ -41,6 +41,10 @@ public struct CaptureOptions: Sendable {
     public var heartbeat: Double = 1.0
     /// Let the model see Freefall's own windows (overlay, popover).
     public var includeOwnWindows = false
+    /// Hide known password managers and Keychain Access in whole-screen capture.
+    public var excludeSensitiveApps = true
+    /// Additional bundle identifiers excluded from whole-screen capture.
+    public var excludedBundleIDs: Set<String> = []
     /// `screen`: the whole display, every window. `app` (Private mode): only
     /// `targetApp`'s windows, masked; nothing at all without a target app.
     public var mode: CaptureMode = .defaultMode
@@ -165,7 +169,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .display:
             // Whole display: only in screen mode, never in Private mode.
             guard options.mode == .screen else { throw Self.stoppedError }
-            filter = Self.displayFilter(scDisplay, content: content, includeOwn: options.includeOwnWindows, me: me)
+            let excluded = CaptureSource.excludedBundleIDs(
+                excludeSensitive: options.excludeSensitiveApps,
+                extra: options.excludedBundleIDs
+            )
+            filter = Self.displayFilter(scDisplay, content: content, includeOwn: options.includeOwnWindows, me: me,
+                                        excludedBundleIDs: excluded)
             followDrawLayer(scDisplay)
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
@@ -416,16 +425,23 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// The whole display, with Freefall's own windows left out except the
     /// drawing layer while the model may see its drawings (OwnWindowFilter).
-    static func displayFilter(_ d: SCDisplay, content: SCShareableContent, includeOwn: Bool, me: pid_t) -> SCContentFilter {
+    static func displayFilter(_ d: SCDisplay, content: SCShareableContent, includeOwn: Bool, me: pid_t,
+                              excludedBundleIDs: Set<String> = CaptureSource.sensitiveBundleIDs) -> SCContentFilter {
         let layer = OwnWindows.drawLayer()
         let choice = OwnWindowFilter.choose(includeOwn: includeOwn, drawVisible: layer.visible, drawWindows: layer.ids)
+        let blocked = content.applications.filter { $0.processID != me && excludedBundleIDs.contains($0.bundleIdentifier) }
         switch choice {
         case .excludeApp(let except):
             let own = content.applications.filter { $0.processID == me }
-            let keep = content.windows.filter { except.contains($0.windowID) }
-            return SCContentFilter(display: d, excludingApplications: own, exceptingWindows: keep)
+            let keep = content.windows.filter { except.contains($0.windowID) && $0.owningApplication?.processID == me }
+            return SCContentFilter(display: d, excludingApplications: own + blocked, exceptingWindows: keep)
         case .excludeWindows(let ids):
-            return SCContentFilter(display: d, excludingWindows: content.windows.filter { ids.contains($0.windowID) })
+            if ids.isEmpty {
+                return SCContentFilter(display: d, excludingApplications: blocked, exceptingWindows: [])
+            }
+            let own = content.applications.filter { $0.processID == me }
+            let keepOwn = content.windows.filter { $0.owningApplication?.processID == me && !ids.contains($0.windowID) }
+            return SCContentFilter(display: d, excludingApplications: own + blocked, exceptingWindows: keepOwn)
         }
     }
 
@@ -436,6 +452,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     func followDrawLayer(_ d: SCDisplay) {
         guard drawObserver == nil else { return }
         let includeOwn = options.includeOwnWindows
+        let excluded = CaptureSource.excludedBundleIDs(
+            excludeSensitive: options.excludeSensitiveApps,
+            extra: options.excludedBundleIDs
+        )
         drawObserver = NotificationCenter.default.addObserver(forName: DrawOverlayController.windowsChanged, object: nil,
                                                               queue: .main) { [weak self] _ in
             guard let self, let s = self.stream else { return }
@@ -443,7 +463,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
                 else { return }
                 let me = ProcessInfo.processInfo.processIdentifier
-                let filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me)
+                let filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me,
+                                                excludedBundleIDs: excluded)
                 try? await s.updateContentFilter(filter)
                 self.queue.async { self.snapshotFilter = filter }  // quiet-stream snapshots see the same windows
             }

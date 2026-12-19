@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -48,13 +49,37 @@ def _wait(fn, timeout: float = 5.0):
     return box["args"]
 
 
+# Password managers and system credential stores hidden from whole-screen capture by default.
+SENSITIVE_BUNDLE_IDS: frozenset[str] = frozenset(
+    {
+        "com.apple.Passwords",
+        "com.apple.keychainaccess",
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+        "com.dashlane.dashlanephonefinal",
+        "me.proton.pass.electron",
+        "in.sinew.Enpass-Desktop",
+    }
+)
+
+
 class SCKBackend:
     name = "screencapturekit"
 
-    def __init__(self, exclude_bundle_ids: list[str] | None = None, shows_cursor: bool = True):
+    def __init__(
+        self,
+        exclude_bundle_ids: list[str] | None = None,
+        shows_cursor: bool = True,
+        exclude_sensitive: bool = True,
+    ):
         import ScreenCaptureKit  # noqa: F401  (import check)
 
-        self.exclude = set(exclude_bundle_ids or [])
+        base = set(exclude_bundle_ids or [])
+        if exclude_sensitive and os.environ.get("FREEFALL_CAPTURE_PASSWORD_APPS") != "1":
+            base |= SENSITIVE_BUNDLE_IDS
+        self.exclude = base
         self.shows_cursor = shows_cursor
         self._filter = None
         self._filter_display: int | None = None

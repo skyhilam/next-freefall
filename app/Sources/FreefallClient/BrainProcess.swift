@@ -57,8 +57,8 @@ public final class BrainProcess {
             .appendingPathComponent("Freefall/brain.json")
     }
 
-    public static func readInstall() -> BrainLaunch.Install? {
-        guard let d = try? Data(contentsOf: installURL) else { return nil }
+    public static func readInstall(from url: URL = installURL) -> BrainLaunch.Install? {
+        guard BrainLaunch.isTrustedFile(url.path), let d = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(BrainLaunch.Install.self, from: d)
     }
 
@@ -70,7 +70,9 @@ public final class BrainProcess {
     /// A `freefall` subcommand run with the installed brain's Python.
     public static func tool(_ arguments: [String]) throws -> BrainLaunch.Command {
         try BrainLaunch.tool(install: readInstall(), bundlePath: Bundle.main.bundlePath, uvCandidates: uvCandidates,
-                             arguments: arguments, exists: { FileManager.default.fileExists(atPath: $0) })
+                             arguments: arguments, exists: { FileManager.default.fileExists(atPath: $0) },
+                             trustedExecutable: { BrainLaunch.isTrustedExecutable($0) },
+                             trustedDirectory: { BrainLaunch.isTrustedDirectory($0) })
     }
 
     public init() {}
@@ -234,7 +236,9 @@ public final class BrainProcess {
             cmd = try BrainLaunch.command(
                 install: install ?? Self.readInstall(), bundlePath: bundlePath, uvCandidates: Self.uvCandidates,
                 host: host, port: port, providerSpec: providerSpec, extraArguments: arguments,
-                exists: { FileManager.default.fileExists(atPath: $0) })
+                exists: { FileManager.default.fileExists(atPath: $0) },
+                trustedExecutable: { BrainLaunch.isTrustedExecutable($0) },
+                trustedDirectory: { BrainLaunch.isTrustedDirectory($0) })
         } catch {
             return .failed(BrainLaunch.notInstalledMessage)
         }

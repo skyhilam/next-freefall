@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// Pure logic for starting the local brain from the app: which provider spec,
@@ -403,44 +404,99 @@ public enum BrainLaunch {
         public static func staysLocal(brainReported: Bool?) -> Bool { brainReported == true }
     }
 
+    /// Groups whose members can already act as root on macOS (wheel, admin).
+    static let trustedGIDs: Set<gid_t> = [0, 80]
+
+    /// Owned by root or `uid`, not writable by others, and not group-writable
+    /// except for wheel/admin. Mirrors `providers/chatgpt.py` `_safe_owner`.
+    public static func isSafeOwner(_ path: String, uid: uid_t = getuid()) -> Bool {
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        var st = stat()
+        guard Darwin.lstat(resolved, &st) == 0 else { return false }
+        if st.st_uid != 0 && st.st_uid != uid { return false }
+        if (st.st_mode & S_IWOTH) != 0 { return false }
+        return (st.st_mode & S_IWGRP) == 0 || trustedGIDs.contains(st.st_gid)
+    }
+
+    /// True when `path` is an absolute path to a directory that nobody other
+    /// than root, admins or `uid` can replace or write to.
+    public static func isTrustedDirectory(_ path: String, uid: uid_t = getuid()) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        var st = stat()
+        guard Darwin.lstat(real, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return false }
+        let parent = (path as NSString).deletingLastPathComponent
+        return isSafeOwner(parent, uid: uid) && isSafeOwner(real, uid: uid)
+    }
+
+    /// True when `path` is an absolute path to a regular file whose parent
+    /// folder, resolved target and target's parent folder are safe.
+    public static func isTrustedFile(_ path: String, uid: uid_t = getuid()) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        var st = stat()
+        guard Darwin.lstat(real, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+        let parent = (path as NSString).deletingLastPathComponent
+        let realParent = (real as NSString).deletingLastPathComponent
+        return Set([parent, real, realParent]).allSatisfy { isSafeOwner($0, uid: uid) }
+    }
+
+    /// True when `path` is a trusted regular file that is executable.
+    public static func isTrustedExecutable(_ path: String, uid: uid_t = getuid()) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        return isTrustedFile(path, uid: uid) && FileManager.default.isExecutableFile(atPath: real)
+    }
+
     /// Pick the command: the brain bundled in the app (DMG build), then the
     /// recorded venv Python, then the venv next to the app, then `uv run` in
-    /// the repo. `exists` is injected for tests. The model goes as
-    /// `--app-provider`: a model the user's config file names for the same
-    /// service wins over the app's default (public #1276).
+    /// the repo. `exists`, `trustedExecutable` and `trustedDirectory` are
+    /// injected for tests. The model goes as `--app-provider`: a model the
+    /// user's config file names for the same service wins over the app's
+    /// default (public #1276).
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
-                               exists: (String) -> Bool) throws -> Command {
+                               exists: (String) -> Bool,
+                               trustedExecutable: (String) -> Bool = { _ in true },
+                               trustedDirectory: (String) -> Bool = { _ in true }) throws -> Command {
         let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--app-provider", providerSpec]
             + extraArguments
         return try pythonCommand(serve, install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
-                                 exists: exists)
+                                 exists: exists, trustedExecutable: trustedExecutable,
+                                 trustedDirectory: trustedDirectory)
     }
 
     /// Any `freefall-client` subcommand (Settings > Voice runs `speech-model`), with the
     /// same Python as the brain: the one bundled in the app first.
     public static func tool(install: Install?, bundlePath: String, uvCandidates: [String], arguments: [String],
-                            exists: (String) -> Bool) throws -> Command {
+                            exists: (String) -> Bool,
+                            trustedExecutable: (String) -> Bool = { _ in true },
+                            trustedDirectory: (String) -> Bool = { _ in true }) throws -> Command {
         try pythonCommand(["-m", "freefall.cli"] + arguments, install: install, bundlePath: bundlePath,
-                          uvCandidates: uvCandidates, exists: exists)
+                          uvCandidates: uvCandidates, exists: exists,
+                          trustedExecutable: trustedExecutable, trustedDirectory: trustedDirectory)
     }
 
     /// The same interpreter search for any `python ARGS` (the updater runs
     /// `-m freefall.cli update ...` with it).
     public static func pythonCommand(_ pythonArguments: [String], install: Install?, bundlePath: String,
-                                     uvCandidates: [String], exists: (String) -> Bool) throws -> Command {
+                                     uvCandidates: [String], exists: (String) -> Bool,
+                                     trustedExecutable: (String) -> Bool = { _ in true },
+                                     trustedDirectory: (String) -> Bool = { _ in true }) throws -> Command {
         let cli = pythonArguments
         let bundled = bundledPython(bundlePath: bundlePath)
-        if exists(bundled) {
+        if bundled.hasPrefix("/"), exists(bundled), trustedExecutable(bundled) {
             return Command(executable: bundled, arguments: bundledFlags + cli, bundled: true)
         }
         let nearRoot = rootNextTo(bundlePath: bundlePath)
-        let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
+        let roots = [install?.root, nearRoot].compactMap { $0 }
+            .filter { $0.hasPrefix("/") && trustedDirectory($0) && exists($0 + "/pyproject.toml") }
         let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }
-        if let py = pythons.compactMap({ $0 }).first(where: exists) {
+        if let py = pythons.compactMap({ $0 }).first(where: { $0.hasPrefix("/") && exists($0) && trustedExecutable($0) }) {
             return Command(executable: py, arguments: cli)
         }
-        if let root = roots.first, let uv = uvCandidates.first(where: exists) {
+        if let root = roots.first,
+           let uv = uvCandidates.first(where: { $0.hasPrefix("/") && exists($0) && trustedExecutable($0) }) {
             return Command(executable: uv, arguments: ["run", "--quiet", "--project", root, "python"] + cli)
         }
         throw LaunchError.notInstalled

@@ -30,6 +30,23 @@ public enum CaptureMode: String, Codable, CaseIterable, Sendable {
 /// What the screen capturer may show the brain. Pure, so the privacy rule is
 /// testable: in Private mode the rest of the display is never captured.
 public enum CaptureSource: String, Equatable, Sendable {
+    /// Password managers and system credential stores hidden from whole-screen capture by default.
+    public static let sensitiveBundleIDs: Set<String> = [
+        "com.apple.Passwords",
+        "com.apple.keychainaccess",
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+        "com.dashlane.dashlanephonefinal",
+        "me.proton.pass.electron",
+        "in.sinew.Enpass-Desktop",
+    ]
+
+    public static func excludedBundleIDs(excludeSensitive: Bool, extra: Set<String> = []) -> Set<String> {
+        excludeSensitive ? sensitiveBundleIDs.union(extra) : extra
+    }
+
     /// Whole display (minus Freefall's own windows).
     case display
     /// Only the target app's windows, at their screen positions.

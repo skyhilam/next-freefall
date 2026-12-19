@@ -270,6 +270,9 @@ struct SettingsView: View {
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
+                Toggle("Hide password managers and Keychain Access", isOn: $state.hidePasswordManagers)
+                Text("On: Passwords, Keychain Access, 1Password, Bitwarden, KeePassXC and similar vaults stay blacked out in whole-screen capture.")
+                    .font(T.callout).foregroundStyle(P.ink2)
             }
             memorySection
             appNotesSection

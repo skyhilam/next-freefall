@@ -223,4 +223,26 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
+
+    @Test func rejectsRelativeInstallPathsAndVerifiesOwnership() throws {
+        #expect(throws: BrainLaunch.LaunchError.notInstalled) {
+            try command(.init(python: "relative/python", root: "relative"), files: ["relative/python", "relative/pyproject.toml"])
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ff-trust-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let safeExec = dir.appendingPathComponent("safe-python")
+        try Data("#!/bin/sh\n".utf8).write(to: safeExec)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: safeExec.path)
+        #expect(BrainLaunch.isTrustedFile(safeExec.path))
+        #expect(BrainLaunch.isTrustedExecutable(safeExec.path))
+
+        let unsafeExec = dir.appendingPathComponent("unsafe-python")
+        try Data("#!/bin/sh\n".utf8).write(to: unsafeExec)
+        try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: unsafeExec.path)
+        #expect(!BrainLaunch.isTrustedFile(unsafeExec.path))
+        #expect(!BrainLaunch.isTrustedExecutable(unsafeExec.path))
+    }
 }

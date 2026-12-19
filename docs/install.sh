@@ -6,7 +6,9 @@
 # macOS 14+: downloads Freefall-macOS.dmg from the latest release of
 # https://github.com/walidboulanouar/freefall, checks it against SHA256SUMS from the same release, copies
 # Freefall.app to /Applications (or ~/Applications when /Applications is not
-# writable), clears the download quarantine flag on that app only, and opens it.
+# writable), clears the download quarantine flag only if the app passes macOS
+# Gatekeeper assessment (or FREEFALL_ALLOW_UNSIGNED=1 is explicitly set), and
+# opens it.
 # Linux: puts the AppImage in ~/.local/bin/freefall after the same check.
 # Windows: prints the MSI link.
 #
@@ -14,9 +16,10 @@
 # anything is mounted or installed. It never uses sudo.
 #
 # Optional settings (environment):
-#   FREEFALL_INSTALL_DIR   where Freefall.app (macOS) or freefall (Linux) goes
-#   FREEFALL_NO_OPEN=1     do not open the app when done
-#   FREEFALL_RELEASE_URL   fetch release files from here instead (mirrors, tests)
+#   FREEFALL_INSTALL_DIR     where Freefall.app (macOS) or freefall (Linux) goes
+#   FREEFALL_ALLOW_UNSIGNED=1  clear macOS quarantine even when not notarized
+#   FREEFALL_NO_OPEN=1       do not open the app when done
+#   FREEFALL_RELEASE_URL     fetch release files from here instead (mirrors, tests)
 #   FREEFALL_OS, FREEFALL_ARCH   override uname (tests)
 set -eu
 
@@ -57,8 +60,9 @@ release_base() {
 
 # fetch <url> <file>: HTTPS only (file:// for a local mirror), redirects HTTPS only.
 fetch() {
-  curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 -o "$2" "$1" \
-    || fail "could not download $1 (is there a release with this file yet?)"
+  if ! curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 -o "$2" "$1" || [ ! -f "$2" ]; then
+    fail "could not download $1 (is there a release with this file yet?)"
+  fi
 }
 
 sha256_of() {
@@ -129,8 +133,12 @@ install_macos() {
   fi
   mv "$STAGE" "$DEST/Freefall.app" || fail "could not move Freefall.app into $DEST"
   STAGE=""
-  # Only this app, and only after its checksum matched.
-  xattr -dr com.apple.quarantine "$DEST/Freefall.app" 2>/dev/null || true
+  # Clear quarantine only for notarized apps, or when the user explicitly opted in.
+  if spctl --assess --type execute "$DEST/Freefall.app" >/dev/null 2>&1 || [ "${FREEFALL_ALLOW_UNSIGNED:-0}" = 1 ]; then
+    xattr -dr com.apple.quarantine "$DEST/Freefall.app" 2>/dev/null || true
+  else
+    say "Note: Freefall.app is not notarized yet; macOS quarantine was kept (open via System Settings > Privacy & Security > Open Anyway, or re-run with FREEFALL_ALLOW_UNSIGNED=1)."
+  fi
   say "Installed $DEST/Freefall.app"
 
   if pgrep -x Freefall >/dev/null 2>&1; then

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import errno
+import ipaddress
 import json
 import os
 import shutil
@@ -1564,6 +1565,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="use a hosted safety checker or speech-to-text only when you named it (config file, "
         "FREEFALL_DECIDER / FREEFALL_STT or --decider / --stt), never just because its key is set",
     )
+    serve.add_argument(
+        "--require-owner-token",
+        action="store_true",
+        help="refuse to start unless FREEFALL_OWNER_TOKEN (32+ characters) is set",
+    )
     serve.set_defaults(func=cmd_serve)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
@@ -1844,6 +1850,40 @@ def cmd_serve(args):
     if not 0 <= args.port <= 65535:
         print(f"error: port must be 0-65535, got {args.port}", file=sys.stderr)
         return 2
+    has_owner_token = len(os.environ.get("FREEFALL_OWNER_TOKEN", "")) >= 32
+    if getattr(args, "require_owner_token", False) and not has_owner_token:
+        print(
+            "error: --require-owner-token requires FREEFALL_OWNER_TOKEN to be set to at least 32 characters",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        infos = socket.getaddrinfo(args.host, args.port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        print(f"error: cannot listen on {args.host}:{args.port}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
+    non_loopback = False
+    for info in infos:
+        addr = info[4][0].split("%", 1)[0]
+        ip = ipaddress.ip_address(addr)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if not ip.is_loopback:
+            non_loopback = True
+            break
+    if non_loopback and not has_owner_token and os.environ.get("FREEFALL_ALLOW_UNAUTHENTICATED_REMOTE") != "1":
+        print(
+            f"error: refusing to listen on non-loopback host {args.host} without FREEFALL_OWNER_TOKEN "
+            "(set FREEFALL_OWNER_TOKEN to 32+ random characters, or bind 127.0.0.1)",
+            file=sys.stderr,
+        )
+        return 2
+    if not non_loopback and not has_owner_token:
+        print(
+            "note: no FREEFALL_OWNER_TOKEN set; any local process on this computer can open a non-owner session "
+            "(pass --require-owner-token or let the app start the brain)",
+            flush=True,
+        )
     print(
         f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
         flush=True,

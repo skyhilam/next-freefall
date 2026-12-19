@@ -81,7 +81,7 @@ elif [ "$SIGNING" = stable ]; then
     *)
       # Read before local-identity.sh: creating its keychain adds it to the list.
       OLD_KCS="$(keychains)"
-      trap 'printf "%s\n" "$OLD_KCS" | set_keychains' EXIT
+      trap 'printf "%s\n" "$OLD_KCS" | set_keychains; [ -n "$SIGN_KC" ] && security lock-keychain "$SIGN_KC" 2>/dev/null || true' EXIT
       SIGN_ID="$(scripts/local-identity.sh)"
       SIGN_KC="$LOCAL_KC"
       SIGNED_WITH="the local identity \"Freefall Local Signing\" (its own keychain, $LOCAL_KC)"

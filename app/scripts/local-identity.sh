@@ -23,6 +23,8 @@ KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
 SUPPORT="$HOME/Library/Application Support/Freefall"
 PASSFILE="$SUPPORT/signing-keychain.pass"
 
+[ ! -L "$KC" ] && [ ! -L "$PASSFILE" ] && [ ! -L "$SUPPORT" ] || { echo "error: signing keychain paths must not be symlinks" >&2; exit 1; }
+
 identity() { security find-certificate -c "$NAME" -Z "$KC" 2>/dev/null | awk '/SHA-1/{print $3; exit}'; }
 
 if [ -f "$KC" ] && [ -f "$PASSFILE" ]; then
@@ -56,11 +58,13 @@ openssl pkcs12 -export -legacy -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -name
   || openssl pkcs12 -export -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -name "$NAME" \
     -out "$WORK/id.p12" -passout "pass:$P12PASS"
 
-mkdir -p "$SUPPORT"
+( umask 077; mkdir -p "$SUPPORT" )
+chmod 700 "$SUPPORT" 2>/dev/null || true
 ( umask 077; openssl rand -hex 24 > "$PASSFILE" )
 KCPASS="$(cat "$PASSFILE")"
 security create-keychain -p "$KCPASS" "$KC"
-security set-keychain-settings "$KC"  # no auto-lock timeout
+chmod 600 "$KC" 2>/dev/null || true
+security set-keychain-settings -lut 300 "$KC"  # lock on sleep and after 5 minutes idle
 security unlock-keychain -p "$KCPASS" "$KC"
 security import "$WORK/id.p12" -k "$KC" -P "$P12PASS" -T /usr/bin/codesign >/dev/null
 # Let codesign use the key without a dialog.

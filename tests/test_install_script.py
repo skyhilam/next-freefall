@@ -231,6 +231,70 @@ def test_windows_prints_the_msi_link(tmp_path, linux_release):
     assert not (tmp_path / "x").exists()
 
 
+def test_unsigned_app_keeps_quarantine_unless_opted_in(tmp_path):
+    if not IS_MAC or not shutil.which("xattr"):
+        pytest.skip("needs macOS hdiutil and xattr")
+    src = tmp_path / "qdmgroot"
+    app = src / "Freefall.app" / "Contents"
+    (app / "MacOS").mkdir(parents=True)
+    (app / "Info.plist").write_bytes(
+        plistlib.dumps(
+            {"CFBundleIdentifier": "test.freefall.fake", "CFBundleExecutable": "Freefall", "CFBundleVersion": "9.9"}
+        )
+    )
+    exe = app / "MacOS" / "Freefall"
+    exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    exe.chmod(0o755)
+    subprocess.run(
+        ["xattr", "-w", "com.apple.quarantine", "0081;00000000;curl;TEST-UUID", str(src / "Freefall.app")],
+        check=True,
+    )
+    release = tmp_path / "qrelease"
+    release.mkdir()
+    try:
+        subprocess.run(
+            [
+                "hdiutil",
+                "create",
+                "-quiet",
+                "-srcfolder",
+                str(src),
+                "-volname",
+                "Freefall",
+                "-format",
+                "UDZO",
+                "-ov",
+                str(release / DMG),
+            ],
+            check=True,
+            timeout=120,
+        )
+        write_sums(release, {DMG: sha256(release / DMG)})
+
+        dest_default = tmp_path / "AppsDefault"
+        r_default = run(tmp_path, release, dest_default)
+        assert r_default.returncode == 0, r_default.stdout + r_default.stderr
+        assert "quarantine was kept" in r_default.stdout
+        has_q = subprocess.run(
+            ["xattr", "-p", "com.apple.quarantine", str(dest_default / "Freefall.app")],
+            capture_output=True,
+            text=True,
+        )
+        assert has_q.returncode == 0, "unsigned app must keep com.apple.quarantine by default"
+
+        dest_opt_in = tmp_path / "AppsOptIn"
+        r_opt_in = run(tmp_path, release, dest_opt_in, FREEFALL_ALLOW_UNSIGNED="1")
+        assert r_opt_in.returncode == 0, r_opt_in.stdout + r_opt_in.stderr
+        has_q_opt_in = subprocess.run(
+            ["xattr", "-p", "com.apple.quarantine", str(dest_opt_in / "Freefall.app")],
+            capture_output=True,
+            text=True,
+        )
+        assert has_q_opt_in.returncode != 0, "FREEFALL_ALLOW_UNSIGNED=1 should clear com.apple.quarantine"
+    finally:
+        detach_images_under(tmp_path)
+
+
 def test_unrendered_template_refuses_to_guess_a_repo(tmp_path):
     if "{{REPO_SLUG}}" not in SCRIPT.read_text(encoding="utf-8"):
         pytest.skip("rendered copy")
