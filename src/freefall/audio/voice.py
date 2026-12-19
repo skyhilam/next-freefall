@@ -44,6 +44,16 @@ class VoiceEvent:
     decide_ms: float = 0.0
 
 
+_CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
+def _spoken_units(text: str) -> int:
+    """Count spoken words; CJK ideographs count individually since they lack spaces."""
+    cjk = len(_CJK.findall(text))
+    non_cjk = _CJK.sub(" ", text).split()
+    return cjk + len(non_cjk)
+
+
 class TranscriptionFailed(RuntimeError):
     """Speech was heard but could not be transcribed: not the same as silence
     or speech meant for someone else (public issue #166)."""
@@ -136,7 +146,7 @@ class VoicePipeline:
             stt_ms = (time.perf_counter() - t0) * 1000
             ev = VoiceEvent("partial", text, time.monotonic() - start, stt_ms=stt_ms)
             self.events.append(ev)
-            if self._fired or len(text.split()) < self.min_words_for_intent:
+            if self._fired or _spoken_units(text) < self.min_words_for_intent:
                 return
             p, dms = await self._addressed(text, partial=True)
             if accept_partials and p is not None and p >= self.act_threshold and not self._fired:

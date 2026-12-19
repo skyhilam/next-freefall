@@ -53,7 +53,10 @@ _TASKY = re.compile(
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
-_POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
+_POLITE = re.compile(
+    r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+|(?:唔該|幫我|麻煩|請)[，,\s]*)+",
+    re.I,
+)
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
@@ -73,7 +76,9 @@ _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
-# Common app shortcuts, English and Spanish, by exact phrasing only: anything
+_YUE_SCROLL = re.compile(r"^(?:(碌落去?|向下碌|拉落去?|向下拉)|(碌上去?|向上碌|拉上去?|向上拉))$")
+_YUE_CLICK = re.compile(r"^(?:(撳兩下|㩒兩下|雙擊)|(右鍵|撳右鍵|㩒右鍵)|(撳一下|㩒一下|點一下))$")
+# Common app shortcuts, English, Spanish and Cantonese, by exact phrasing only: anything
 # longer ("find Jev on this page", "go back to the inbox") goes to the model.
 # Each is one key chord, so nothing is typed and no text field is involved.
 _SHORTCUT_PHRASES = {
@@ -81,15 +86,20 @@ _SHORTCUT_PHRASES = {
         r"find|find\s+(?:on|in)\s+(?:this\s+|the\s+)?page|(?:open|show)\s+(?:the\s+)?find(?:\s+bar)?"
         r"|search\s+(?:on\s+)?(?:this|the)\s+page"
         r"|abr[ea]\s+(?:la\s+)?barra\s+de\s+b[uú]squeda|buscar\s+en\s+(?:la|esta)\s+p[aá]gina"
+        r"|搵嘢|搜尋(?:呢頁|頁面)?|喺呢頁搵"
     ),
-    "back": r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar",
-    "forward": r"go\s+forward|(?:ir\s+)?adelante|avanzar",  # a bare "forward" could mean an email
+    "back": (
+        r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar"
+        r"|返去|上一頁|退後|返回"
+    ),
+    "forward": r"go\s+forward|(?:ir\s+)?adelante|avanzar|下一頁|前進|向前",  # a bare "forward" could mean an email
     "reload": (
         r"(?:reload|refresh)(?:\s+(?:the|this)\s+page)?"
         r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?"
+        r"|重新載入|刷新(?:呢頁|頁面)?|重載"
     ),
-    "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
-    "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a|開新分頁|新分頁|新標籤頁",
+    "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?|復原|還原|撤銷",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
@@ -235,7 +245,7 @@ def match(
                     link = retry
             if link:
                 return Intent("open", text=link)
-    s = request.replace("’", "'").rstrip(" .!").strip()
+    s = request.replace("’", "'").rstrip(" .!。！？").strip()
     if not s:
         return None
     low = s.lower()
@@ -304,6 +314,11 @@ def match(
             notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
         return Intent("scroll", dy=sign * notches * NOTCH_PX)
 
+    m = _YUE_SCROLL.match(s)
+    if m:
+        sign = 1 if m.group(1) else -1
+        return Intent("scroll", dy=sign * DEFAULT_NOTCHES * NOTCH_PX)
+
     m = _PAGE_SCROLL.match(low)
     if m:
         sign = 1 if m.group(1) == "down" else -1
@@ -354,6 +369,14 @@ def match(
         if modifier == "double":
             return Intent("click", count=2)
         if modifier == "right":
+            return Intent("click", button="right")
+        return Intent("click")
+
+    m = _YUE_CLICK.match(s)
+    if m:
+        if m.group(1):
+            return Intent("click", count=2)
+        if m.group(2):
             return Intent("click", button="right")
         return Intent("click")
 

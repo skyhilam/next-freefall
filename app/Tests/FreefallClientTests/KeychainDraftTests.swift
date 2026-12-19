@@ -43,3 +43,15 @@ import Testing
         return true
     })
 }
+
+@Test func cancelReplacementResetsDraft() {
+    var draft = KeychainDraft()
+    draft.beginReplacement()
+    draft.value = "sk-" + "draft-123"
+    #expect(!draft.save { _ in false })
+    #expect(draft.replacing && draft.saveFailed)
+    draft.cancelReplacement()
+    #expect(!draft.replacing)
+    #expect(!draft.saveFailed)
+    #expect(draft.value.isEmpty)
+}

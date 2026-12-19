@@ -470,7 +470,11 @@ final class AppState: ObservableObject {
         } else {
             companion = CompanionSettings.load(from: d)
         }
-        mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
+        // Drive-only UI: always launch in Drive mode with consent enabled (Demo/firstLook/self-test still force dry-run).
+        mode = .drive
+        if d.string(forKey: "mode") != InputMode.drive.rawValue {
+            d.set(InputMode.drive.rawValue, forKey: "mode")
+        }
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         if let saved = d.string(forKey: "provider") {
             provider = saved
@@ -499,7 +503,10 @@ final class AppState: ObservableObject {
             d.set(first.model, forKey: "model")
             d.set(true, forKey: "providerPickedForMe")
         }
-        driveConsent = d.bool(forKey: "driveConsent")
+        driveConsent = true
+        if d.object(forKey: "driveConsent") as? Bool != true {
+            d.set(true, forKey: "driveConsent")
+        }
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
         countdown = min(10, max(1, storedCountdown))

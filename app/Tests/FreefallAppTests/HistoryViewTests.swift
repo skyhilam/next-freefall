@@ -43,3 +43,69 @@ import Testing
     #expect(bgMeta.contains("Background"))
     #expect(bgMeta.contains("1 action"))
 }
+
+@MainActor
+@Test func appStateLaunchesDirectlyInDriveEvenAfterLegacyGuidePreference() {
+    let suite = "ai.freefall.app.drive-default-tests"
+    let d = UserDefaults(suiteName: suite)!
+    d.removePersistentDomain(forName: suite)
+    defer { d.removePersistentDomain(forName: suite) }
+
+    d.set("guide", forKey: "mode")
+    d.set(false, forKey: "driveConsent")
+    d.set("OpenAI", forKey: "provider")
+    d.set("gpt-6.3-astra", forKey: "model")
+
+    let state = AppState(store: d)
+    #expect(state.mode == .drive)
+    #expect(state.driveConsent)
+    #expect(state.effectiveMode == .drive)
+    #expect(d.string(forKey: "mode") == "drive")
+    #expect(d.bool(forKey: "driveConsent"))
+
+    state.provider = "Demo"
+    #expect(state.effectiveMode == .dryRun)
+}
+
+@Test func historyCopyHelpersIncludeTitleNotesAndStepsAndNeverReturnEmpty() {
+    let date = Date(timeIntervalSince1970: 0)
+    let stopped = TaskRecord(
+        id: "1",
+        title: "Open screenshot",
+        state: "stopped",
+        started: date,
+        ended: date.addingTimeInterval(0.3),
+        mode: "drive",
+        notes: ["Stopped: mouse or keyboard input detected (Drive takeover)."]
+    )
+    let stoppedText = HistoryView.copyableText(for: stopped)
+    let stoppedLog = HistoryView.copyableLog(for: stopped)
+    #expect(stoppedText.contains("Open screenshot"))
+    #expect(stoppedText.contains("Drive takeover"))
+    #expect(stoppedLog.contains("Open screenshot"))
+    #expect(stoppedLog.contains("Drive takeover"))
+    #expect(!stoppedLog.isEmpty)
+
+    let withSteps = TaskRecord(
+        id: "2",
+        title: "Check Downloads",
+        state: "done",
+        started: date,
+        ended: date.addingTimeInterval(12.5),
+        mode: "drive",
+        notes: ["Checking screenshot."],
+        steps: [
+            Step(id: "c1", line: "open \"Downloads\"", text: "Opened Downloads", status: .done, act: 11090),
+            Step(id: "c2", line: "say \"Checking\"", text: "Said \"Checking\"", status: .done, think: 1490),
+        ]
+    )
+    let fullText = HistoryView.copyableText(for: withSteps)
+    let fullLog = HistoryView.copyableLog(for: withSteps)
+    #expect(fullText.contains("Check Downloads"))
+    #expect(fullText.contains("Checking screenshot."))
+    #expect(fullText.contains("open \"Downloads\""))
+    #expect(fullText.contains("Opened Downloads"))
+    #expect(fullLog.contains("Checking screenshot."))
+    #expect(fullLog.contains("open \"Downloads\"\t11.09 s"))
+    #expect(fullLog.contains("say \"Checking\"\t1.49 s"))
+}

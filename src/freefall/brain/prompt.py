@@ -81,6 +81,15 @@ LANGUAGE_PROMPT = """
 Language: the user speaks {name}. Read the task and what they say in {name}. Command words stay in English exactly as listed above; text you type follows the task as the user said it, and say, done and label text is in {name}.
 """
 
+CANTONESE_LANGUAGE_PROMPT = """
+Language: the user speaks Hong Kong Cantonese (粵語/廣東話), often mixed with English app or tech terms.
+Read colloquial Cantonese naturally: 撳/㩒=click or press, 開/開返=open, 熄/關/閂=close or quit,
+搵=find or search, 碌落/拉落=scroll down, 碌上/拉上=scroll up, 返去/上一頁=go back, 睇吓=inspect or check,
+刪咗/del咗=delete, 唔該/幫我=polite request prefix. Command words stay in English exactly as listed above;
+text you type follows the task as the user asked, and say, done, answer and label text is in Traditional Chinese
+(natural Hong Kong Cantonese / written Traditional Chinese).
+"""
+
 
 # Small models asked to draw a picture often answer "I can't draw". They can:
 # mouse drags draw in any canvas, paint app, whiteboard or diagram. A
@@ -238,9 +247,18 @@ Your own drawings (orange outlines, arrows, numbered badges, labels and cards wi
 def _language_hint(language: str) -> str:
     if not language:
         return ""
-    from ..audio.stt import language_name
+    from ..audio.stt import language_name, normalize_language
 
-    return LANGUAGE_PROMPT.format(name=language_name(language))
+    code = normalize_language(language)
+    if code == "yue":
+        return CANTONESE_LANGUAGE_PROMPT
+    if code == "zh":
+        return (
+            LANGUAGE_PROMPT.format(name=language_name(code))
+            + "Also understand Hong Kong Cantonese colloquialisms (e.g. 撳/㩒=click, 搵=search, "
+            + "碌落/碌上=scroll, 熄/閂=close) and match the user's Traditional or Simplified Chinese script.\n"
+        )
+    return LANGUAGE_PROMPT.format(name=language_name(code))
 
 
 def _guide_prompt(platform: str, draw: bool = True) -> str:

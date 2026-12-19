@@ -48,6 +48,7 @@ LANGUAGES = {
     "ar": "Arabic",
     "hi": "Hindi",
     "zh": "Chinese",
+    "yue": "Cantonese",
     "ja": "Japanese",
     "ko": "Korean",
     "ru": "Russian",
@@ -58,16 +59,23 @@ LANGUAGES = {
     "uk": "Ukrainian",
 }
 _CODE = re.compile(r"^[a-z]{2,3}$")
+_CANTONESE_CODES = frozenset({"yue", "yue-hk", "yue-hant", "yue-hant-hk", "zh-hk", "zh-yue"})
+CANTONESE_STT_PROMPT = (
+    "以下係香港粵語（廣東話）口語語音指令，夾雜英文軟件或科技名詞。"
+    "請以繁體中文逐字轉寫，保留粵語用詞（例如：撳、開、熄、搵、碌落、碌上、唔該、幫我）同英文專有名詞。"
+)
 
 
 def normalize_language(code: str | None) -> str:
-    """ "es", "ES", "pt-BR", "pt_BR" -> "es", "es", "pt", "pt". "" or "auto" -> "".
+    """ "es", "ES", "pt-BR", "pt_BR" -> "es", "es", "pt", "pt"; Cantonese tags -> "yue". "" or "auto" -> "".
 
     Whisper takes the bare ISO 639-1 code; the region only matters to the
     planner, which reads the same language either way."""
     raw = (code or "").strip().lower().replace("_", "-")
     if raw in {"", "auto", "detect"}:
         return ""
+    if raw in _CANTONESE_CODES:
+        return "yue"
     base = raw.split("-", 1)[0]
     if not _CODE.match(base):
         raise ValueError(f"unknown language {code!r}: use an ISO 639-1 code such as es, fr or pt-BR, or auto")
@@ -133,7 +141,11 @@ class OpenAITranscription:
 
     def form(self) -> dict[str, str]:
         data = {"model": self.model, "response_format": "json"}
-        if self.language:
+        if self.language == "yue":
+            # OpenAI and Whisper expect ISO 639-1 "zh"; the prompt steers HK Cantonese + Traditional Chinese.
+            data["language"] = "zh"
+            data["prompt"] = CANTONESE_STT_PROMPT
+        elif self.language:
             data["language"] = self.language
         return data
 
@@ -179,6 +191,13 @@ class GeminiTranscription:
     def prompt(self) -> str:
         if not self.language:
             return self._PROMPT
+        if self.language == "yue":
+            return (
+                "The speaker speaks Hong Kong Cantonese (粵語/廣東話), often mixed with English "
+                "software or technical terms. Transcribe verbatim in Traditional Chinese (繁體中文), "
+                "preserving natural Cantonese wording and English terms. "
+                "Return only the spoken words, or an empty string if there is no speech."
+            )
         return f"The speaker uses {language_name(self.language)}. " + self._PROMPT
 
     @property

@@ -247,13 +247,20 @@ struct PopoverView: View {
     }
 
     var mode: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let scripted = BrainLaunch.provider(named: state.provider).scripted
+        return VStack(alignment: .leading, spacing: 5) {
             liveToggle.padding(.bottom, 3)
-            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-            Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
-                 ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
-                 : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
-                .animation(Theme.Motion.snappy, value: state.mode)
+            HStack(spacing: 6) {
+                Text(scripted ? "Demo (Dry-run)" : "Drive").font(T.label).foregroundStyle(P.ink)
+                Spacer()
+                if !scripted {
+                    Text("Move mouse or Esc twice to stop").font(T.caption).foregroundStyle(P.ink3)
+                }
+            }
+            Text(scripted
+                 ? "The Demo model always runs as a dry run: it plans and clicks nothing."
+                 : InputMode.drive.note)
+                .font(T.callout).foregroundStyle(P.ink2)
         }
     }
 
@@ -262,7 +269,9 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader(text: state.answerIsProblem ? "What happened" : "Answer",
                           trailing: AnyView(Button("Dismiss") { state.answer = nil }.buttonStyle(LinkButton())))
-            Text(text).font(T.body).foregroundStyle(P.ink).lineLimit(6).textSelection(.enabled)
+            Text(text).font(T.body).foregroundStyle(P.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 8) {
                 Button("Copy") { state.copyAnswer() }.buttonStyle(SecondaryButton())
@@ -287,7 +296,7 @@ struct PopoverView: View {
                 SectionHeader(text: "Now")
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
+                        Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1).textSelection(.enabled)
                         Spacer()
                         Text(elapsed(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
                         Button { state.stop() } label: {
@@ -325,7 +334,7 @@ struct PopoverView: View {
         HStack(spacing: 8) {
             StepGlyph(status: s.status, time: time).background(Circle().fill(P.surfaceSunken))
             Text(s.text).font(s.status == .active || s.status == .waiting ? T.headline : T.body)
-                .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1)
+                .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1).textSelection(.enabled)
             Spacer()
             if s.status == .waiting {
                 Text("in \(state.countdown) s").font(T.mono).foregroundStyle(P.hold)
@@ -358,6 +367,13 @@ struct PopoverView: View {
                     Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
                 }
                 .frame(height: 26)
+                .contextMenu {
+                    Button("Copy prompt") { _ = state.pasteboard.write(t.title) }
+                    if !t.notes.isEmpty {
+                        Button("Copy note") { _ = state.pasteboard.write(t.notes.joined(separator: "\n")) }
+                    }
+                    Button("Copy details") { _ = state.pasteboard.write(HistoryView.copyableText(for: t)) }
+                }
                 .accessibilityElement(children: .combine)
             }
         }

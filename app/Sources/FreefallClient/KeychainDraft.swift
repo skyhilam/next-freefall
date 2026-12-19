@@ -18,6 +18,10 @@ public struct KeychainDraft {
         saveFailed = false
     }
 
+    public mutating func cancelReplacement() {
+        self = KeychainDraft()
+    }
+
     @discardableResult
     public mutating func save(using persist: (String) -> Bool) -> Bool {
         let key = trimmedValue

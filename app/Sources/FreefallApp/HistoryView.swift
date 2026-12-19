@@ -7,6 +7,41 @@ struct HistoryView: View {
     @ObservedObject var state: AppState
     @ViewState var selection: String?
     @ViewState var query = ""
+    @ViewState var copiedNote: String? = nil
+
+    func copy(_ text: String) {
+        copiedNote = state.pasteboard.write(text) ? "Copied" : "Could not copy"
+    }
+
+    static func copyableText(for t: TaskRecord) -> String {
+        let modeLabel = t.isDryRun ? "Dry-run preview" : t.mode.capitalized
+        var parts = [
+            t.title,
+            "\(t.state) · \(modeLabel) · \(String(format: "%.1f s", t.duration))",
+        ]
+        if !t.notes.isEmpty {
+            parts.append("")
+            parts.append(t.notes.joined(separator: "\n"))
+        }
+        if !t.steps.isEmpty {
+            parts.append("")
+            for (i, s) in t.steps.enumerated() {
+                parts.append("\(i + 1). \(s.line) — \(s.text) (\(String(format: "%.2f s", s.totalMs / 1000)))")
+            }
+        }
+        return parts.joined(separator: "\n")
+    }
+
+    static func copyableLog(for t: TaskRecord) -> String {
+        guard !t.steps.isEmpty else { return copyableText(for: t) }
+        var lines: [String] = []
+        if !t.notes.isEmpty {
+            lines.append(contentsOf: t.notes)
+            lines.append("")
+        }
+        lines.append(contentsOf: t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" })
+        return lines.joined(separator: "\n")
+    }
 
     var filtered: [TaskRecord] {
         Self.filter(state.tasks, matching: query)
@@ -58,6 +93,7 @@ struct HistoryView: View {
         .onAppear {
             if selection == nil { selection = Self.detailTask(from: state.tasks, matching: query, selection: nil)?.id }
         }
+        .onChange(of: selection) { _, _ in copiedNote = nil }
     }
 
     func row(_ t: TaskRecord) -> some View {
@@ -73,21 +109,34 @@ struct HistoryView: View {
         }
         .frame(height: 34)
         .accessibilityElement(children: .combine)
+        .contextMenu {
+            Button("Copy prompt") { copy(t.title) }
+            if !t.notes.isEmpty {
+                Button("Copy note") { copy(t.notes.joined(separator: "\n")) }
+            }
+            Button("Copy details") { copy(Self.copyableText(for: t)) }
+        }
     }
 
     func detail(_ t: TaskRecord) -> some View {
         let scale = max(1, t.steps.map(\.totalMs).max() ?? 1)
         let waited = t.steps.compactMap(\.waitedMs).reduce(0, +)
+        let noteText = t.notes.joined(separator: "\n")
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(t.title).font(T.title).foregroundStyle(P.ink)
-                    Text(meta(t, waited: waited)).font(T.caption).foregroundStyle(P.ink2)
+                    Text(t.title).font(T.title).foregroundStyle(P.ink).textSelection(.enabled)
+                    Text(meta(t, waited: waited)).font(T.caption).foregroundStyle(P.ink2).textSelection(.enabled)
                 }
                 if !t.notes.isEmpty {
-                    Text(t.notes.joined(separator: " ")).font(T.body).foregroundStyle(P.ink2)
+                    Text(noteText).font(T.body).foregroundStyle(P.ink2)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
+                        .contextMenu {
+                            Button("Copy note") { copy(noteText) }
+                        }
                 }
                 legend
                 VStack(spacing: 0) {
@@ -97,15 +146,17 @@ struct HistoryView: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    Button("Replay in Dry-run") {
-                        state.mode = .dryRun
+                    Button("Run again") {
                         state.ask(t.title, replay: true)  // never remembered: the title may be model text
                     }.buttonStyle(SecondaryButton())
-                    Button("Copy log") {
-                        let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(log, forType: .string)
-                    }.buttonStyle(SecondaryButton())
+                    Button("Copy text") { copy(Self.copyableText(for: t)) }.buttonStyle(SecondaryButton())
+                    if !t.notes.isEmpty {
+                        Button("Copy note") { copy(noteText) }.buttonStyle(SecondaryButton())
+                    }
+                    Button("Copy log") { copy(Self.copyableLog(for: t)) }.buttonStyle(SecondaryButton())
+                    if let copiedNote {
+                        Text(copiedNote).font(T.caption).foregroundStyle(P.ink2)
+                    }
                 }
             }
             .padding(20)
@@ -156,8 +207,8 @@ struct HistoryView: View {
         return HStack(spacing: 10) {
             Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
-                Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(1)
-                Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
+                Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(3).textSelection(.enabled)
+                Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(3).textSelection(.enabled)
             }
             .frame(width: 170, alignment: .leading)
             Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.canopy : P.cutaway)
@@ -189,6 +240,10 @@ struct HistoryView: View {
                 .fixedSize().frame(width: 58, alignment: .trailing)
         }
         .padding(.vertical, 9)
+        .contextMenu {
+            Button("Copy command") { copy(s.line) }
+            Button("Copy detail") { copy(s.text) }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Action \(n), \(s.text), \(String(format: "%.1f", s.totalMs / 1000)) seconds: think \(Int(s.think ?? 0)) milliseconds, act \(Int(s.act ?? 0))")
     }

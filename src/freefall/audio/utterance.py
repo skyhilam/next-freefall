@@ -114,6 +114,19 @@ _STOP_WORDS = {
     "停下",
     "别动",
     "取消",
+    # Cantonese
+    "停呀",
+    "停手",
+    "停低",
+    "唔好郁",
+    "咪郁",
+    "別動",
+    "唔使做",
+    "唔做住",
+    "收手",
+    "算啦",
+    "唔好做",
+    "停止呀",
     "止めて",
     "やめて",
     "ストップ",
@@ -129,12 +142,13 @@ _STOP_WORDS = {
 _STOP_WORDS = {_norm(w) for w in _STOP_WORDS}
 _POLITE = r"hey|ok|okay|please|freefall|s'il te plait|por favor|bitte|من فضلك"
 _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
+_CJK_LEAD = re.compile(r"^(?:(?:唔該|幫我|麻煩|請)[，,\s]*)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
 
 
 def is_stop(text: str) -> bool:
     s = _norm(clean_transcript(text))
-    s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
+    s = _TRAIL.sub("", _CJK_LEAD.sub("", _LEAD.sub("", s))).strip()
     if s in _STOP_WORDS:
         return True
     # "stop, stop" / "arrête arrête"

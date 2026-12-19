@@ -686,7 +686,7 @@ class Session:
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
-                await self.stop()
+                await self.stop(reason="Stopped by voice command.")
                 return
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
@@ -845,7 +845,7 @@ class Session:
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])
                     if not self.consent and self.mode == "drive":
-                        await self.stop()
+                        await self.stop(reason="Stopped: Drive mode was turned off.")
                         self.mode = "dry-run"
             case "computer.command.results":
                 for r in d["results"]:
@@ -858,8 +858,18 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
-                await self.stop()
-                if d.get("scope") == "escape":
+                is_escape = d.get("scope") == "escape"
+                reason = (
+                    "Stopped by user (Esc / Stop)."
+                    if is_escape
+                    else (
+                        "Stopped: mouse or keyboard input detected (Drive takeover). "
+                        "Keep pointer still after starting, or set Pointer tolerance "
+                        "to Assistive in Settings > Safety."
+                    )
+                )
+                await self.stop(reason=reason)
+                if is_escape:
                     await self.live_stop()  # Esc twice ends the live session too
             case "routines.set":
                 if "routines" not in self.capabilities:
@@ -1710,7 +1720,7 @@ class Session:
         self.job = asyncio.create_task(run())
         return self.job
 
-    async def stop(self, notify=True):
+    async def stop(self, notify=True, reason: str | None = None):
         self.stopping = True
         try:
             cancelled = []
@@ -1737,6 +1747,9 @@ class Session:
                 waits.append(asyncio.wait(tools, timeout=LIVE_TOOL_STOP_WAIT_S))
             await asyncio.gather(*waits)
             if self.current:
+                if reason:
+                    self.tasks.note(reason, self.current)
+                    log(f"task {self.current} stopped: {reason}")
                 self.stopped.add(self.current)
                 self.tasks.done(self.current)
                 self.current = None

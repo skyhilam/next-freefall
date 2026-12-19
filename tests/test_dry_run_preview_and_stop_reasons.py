@@ -14,7 +14,7 @@ from freefall.decide.local import LocalDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.session import DRY_RUN_PREVIEW_NOTE
 from test_brain import make
-from test_server import ack, client, send
+from test_server import ack, client, send, until
 
 
 def _install_planner(monkeypatch, lines):
@@ -204,3 +204,25 @@ def test_openai_non_ascii_key_reports_clean_model_error_in_session(monkeypatch, 
         assert fragment not in message
         assert fragment not in " ".join(final["notes"])
         assert fragment not in stderr
+
+
+def test_input_nack_records_takeover_and_escape_stop_notes(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    _install_planner(monkeypatch, ["click 10 10"])
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: FakeDecider({"risk": 0, "step_done": 0.0}))
+
+    async def run(scope):
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="open file")
+            await until(ws, "computer.commands")
+            await send(ws, "computer.input.nack", scope=scope, cmd_ids=[], released=[])
+            return await until(ws, "task.updated", state="stopped")
+
+    takeover = asyncio.run(run("user-input"))
+    assert takeover["state"] == "stopped"
+    assert any("Drive takeover" in n for n in takeover["notes"])
+
+    escaped = asyncio.run(run("escape"))
+    assert escaped["state"] == "stopped"
+    assert any("Esc / Stop" in n for n in escaped["notes"])

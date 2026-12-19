@@ -64,6 +64,125 @@ public enum KeyCheck {
     /// The brain's vendor name for a provider (`openai`, `anthropic` ...), nil without a key check.
     public static func vendor(provider: String) -> String? { route(provider)?.vendor }
 
+    /// The provider display name corresponding to a Keychain account env var name (e.g. `OPENAI_API_KEY` -> `OpenAI`).
+    public static func provider(forAccount account: String) -> String? {
+        BrainLaunch.providers.first { $0.keyAccount == account }?.name
+    }
+
+    /// The base URL the key check and brain will target (company API or an allowed custom base URL).
+    public static func endpoint(provider: String, baseURL: String? = nil, allowCleartext: Bool = false) -> String? {
+        guard let r = route(provider) else { return nil }
+        let custom = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        if !custom.isEmpty && custom != r.base && brainAllows(baseURL: custom, allowCleartext: allowCleartext) {
+            return custom
+        }
+        return r.base
+    }
+
+    /// Detailed result of checking an API key (never contains the key value).
+    public struct Outcome: Equatable, Sendable {
+        public let verdict: Verdict
+        public let status: Int?
+        public let host: String?
+        public let detail: String?
+
+        public init(verdict: Verdict, status: Int? = nil, host: String? = nil, detail: String? = nil) {
+            self.verdict = verdict
+            self.status = status
+            self.host = host
+            self.detail = detail
+        }
+
+        public func summary(saved: Bool) -> String {
+            let hostLabel = host ?? "the provider"
+            let httpPart = status.map { " (HTTP \($0))" } ?? ""
+            let detailPart = detail.map { ": \($0)" } ?? ""
+            switch verdict {
+            case .valid:
+                return saved
+                    ? "Key verified (\(hostLabel)) and saved in the Keychain."
+                    : "Saved key works (\(hostLabel))."
+            case .limited:
+                return saved
+                    ? "Key accepted and saved (\(hostLabel)\(httpPart)), but over limit or out of credit\(detailPart)."
+                    : "Saved key is accepted (\(hostLabel)\(httpPart)), but over limit or out of credit\(detailPart)."
+            case .refused:
+                if status != nil {
+                    return "Refused by \(hostLabel)\(httpPart)\(detailPart)."
+                }
+                return detail ?? verdict.message
+            case .unreachable:
+                guard host != nil else { return verdict.message }
+                return "Could not verify with \(hostLabel)\(httpPart)\(detailPart)."
+            case .notVerified:
+                return saved
+                    ? verdict.message
+                    : "Could not verify on your custom base URL (\(hostLabel))."
+            }
+        }
+    }
+
+    /// Extracts a scrubbed, one-line error message from a JSON error response body; nil for non-JSON or empty text.
+    public static func safeErrorDetail(body: Data, key: String = "", limit: Int = 180) -> String? {
+        guard !body.isEmpty,
+              let root = try? JSONSerialization.jsonObject(with: body) else { return nil }
+        let top: [String: Any]?
+        if let dict = root as? [String: Any] {
+            top = dict
+        } else if let list = root as? [[String: Any]] {
+            top = list.first
+        } else {
+            return nil
+        }
+        guard let top else { return nil }
+        let err: [String: Any]
+        if let nested = top["error"] as? [String: Any] {
+            err = nested
+        } else if let list = top["error"] as? [[String: Any]], let first = list.first {
+            err = (first["error"] as? [String: Any]) ?? first
+        } else {
+            err = top
+        }
+        func nonEmptyString(_ value: Any?) -> String? {
+            if let s = value as? String {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? nil : t
+            }
+            if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
+                return n.stringValue
+            }
+            return nil
+        }
+        guard var text = nonEmptyString(err["message"])
+            ?? nonEmptyString(err["type"])
+            ?? nonEmptyString(err["status"]) else { return nil }
+        if let code = nonEmptyString(err["code"]) ?? nonEmptyString(err["status"]), !text.contains(code) {
+            text = "\(text) (\(code))"
+        }
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedKey.count >= 6 {
+            text = text.replacingOccurrences(of: trimmedKey, with: "[redacted]")
+        }
+        let patterns: [(String, String)] = [
+            (#"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-*•●·…]{6,}"#, "$1 [redacted]"),
+            (#"\bsk-[A-Za-z0-9_\-*•●·…]{8,}"#, "[redacted]"),
+            (#"\bvck_[A-Za-z0-9_\-*•●·…]{16,}"#, "[redacted]"),
+            (#"\bAIza[0-9A-Za-z_\-*•●·…]{30,}"#, "[redacted]"),
+        ]
+        for (pattern, repl) in patterns {
+            if let rx = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let range = NSRange(text.startIndex..., in: text)
+                text = rx.stringByReplacingMatches(in: text, range: range, withTemplate: repl)
+            }
+        }
+        let singleLine = text.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !singleLine.isEmpty else { return nil }
+        return String(singleLine.prefix(limit))
+    }
+
     /// Would the brain send keys to this base URL? The same rule as
     /// `check_base_url` in src/freefall/config.py: http or https with a
     /// host, no credentials in the URL, and cleartext http only to this Mac
@@ -149,6 +268,26 @@ public enum KeyCheck {
         case .none: return .unreachable
         case .saveUnchecked: return .notVerified
         case .send(let r, let custom): return verdict(status: await send(r), custom: custom)
+        }
+    }
+
+    /// Runs the check and returns HTTP status, host, and scrubbed JSON error detail.
+    public static func inspect(provider: String, key: String, baseURL: String? = nil, allowCleartext: Bool = false,
+                               send: (URLRequest) async -> (Int?, Data)) async -> Outcome {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let issue = keyIssue(trimmed) {
+            return Outcome(verdict: .refused, detail: issue)
+        }
+        switch plan(provider: provider, key: trimmed, baseURL: baseURL, allowCleartext: allowCleartext) {
+        case .none:
+            return Outcome(verdict: .unreachable)
+        case .saveUnchecked:
+            return Outcome(verdict: .notVerified, host: URLComponents(string: baseURL ?? "")?.host)
+        case .send(let req, let custom):
+            let (status, data) = await send(req)
+            let v = verdict(status: status, custom: custom)
+            let detail = (v == .valid) ? nil : safeErrorDetail(body: data, key: trimmed)
+            return Outcome(verdict: v, status: status, host: req.url?.host, detail: detail)
         }
     }
 }

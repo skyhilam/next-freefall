@@ -69,6 +69,7 @@ final class FakeRecognizer: OnDeviceRecognizer {
 
     @Test func theLocaleIsTheVoiceLanguageElseTheMacs() {
         #expect(SpeechFallback.locale(voiceLanguage: "fr").identifier == "fr")
+        #expect(SpeechFallback.locale(voiceLanguage: "yue").identifier == "zh-HK")
         #expect(SpeechFallback.locale(voiceLanguage: "") == Locale.current)
     }
 

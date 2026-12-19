@@ -71,7 +71,7 @@ struct SettingsView: View {
         Form {
             Section(header: FormHeader("Behaviour")) {
                 LabeledContent("Input mode") {
-                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
+                    Text("Drive").font(T.body).foregroundStyle(P.ink2)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
@@ -135,19 +135,13 @@ struct SettingsView: View {
                     Text("How long a confirmation waits. If you don't choose Now, Freefall does not do it.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
-            Toggle(isOn: $state.driveConsent) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Allow Drive mode")
-                    Text("Drive uses your real mouse and keyboard. Press Esc twice to stop.").font(T.callout).foregroundStyle(P.ink2)
-                }
-            }
             LabeledContent("Stop") { Text("Esc twice, always on").foregroundStyle(P.ink2) }
             VStack(alignment: .leading, spacing: 4) {
                 Picker("Pointer tolerance", selection: $state.pointerTolerance) {
                     ForEach(PointerTolerance.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
+                Text(state.pointerTolerance.note + " Used in Drive.").font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }
@@ -171,18 +165,62 @@ struct SettingsView: View {
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
-            LabeledContent("Provider and model") {
-                HStack {
-                    Picker("", selection: Binding(get: { state.provider }, set: { name in
-                        state.provider = name
-                        state.model = ModelChoice.preselectedModel(provider: name)
-                        state.brainSettingsChanged()
-                    })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+            LabeledContent("Provider") {
+                Picker("", selection: Binding(get: { state.provider }, set: { name in
+                    guard state.provider != name else { return }
+                    state.provider = name
+                    state.model = ModelChoice.preselectedModel(provider: name)
+                    customModelMode = false
+                    state.brainSettingsChanged()
+                    syncKeyAccount(for: name)
+                    loadModels(for: name, force: false)
+                })) {
+                    ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                }.labelsHidden().frame(width: 220)
+            }
+            LabeledContent("Model") {
+                HStack(spacing: 8) {
+                    Picker("", selection: modelPickerSelection) {
+                        ForEach(activeModelCatalog.models, id: \.self) { id in
+                            Text(id).tag(ModelPickerSelection.model(id))
+                        }
+                        if allowsCustomModel {
+                            Divider()
+                            Text("Custom…").tag(ModelPickerSelection.custom)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 220)
+                    if ModelCatalog.supportsLiveList(provider: state.provider) {
+                        if loadingModelsProvider == state.provider {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Button { loadModels(for: state.provider, force: true) } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Refresh available models")
+                            .accessibilityLabel("Refresh models")
+                        }
+                    }
                 }
+            }
+            if isCustomModelSelected {
+                LabeledContent("Custom model") {
+                    HStack(spacing: 8) {
+                        TextField("Model ID", text: $state.model)
+                            .font(T.mono)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 200)
+                            .onSubmit { state.brainSettingsChanged() }
+                        Button("Use") { state.brainSettingsChanged() }
+                            .disabled(state.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            if let status = modelCatalogStatus {
+                Text(status).font(T.callout).foregroundStyle(P.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
@@ -204,8 +242,199 @@ struct SettingsView: View {
         }
     }
 
+    enum SettingsKeyCheck: Equatable {
+        case idle
+        case checking(forSave: Bool)
+        case done(KeyCheck.Outcome, saved: Bool)
+    }
+
+    enum ModelPickerSelection: Hashable {
+        case model(String)
+        case custom
+    }
+
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyAccount = "OPENAI_API_KEY"
+    @ViewState var keyCheck: SettingsKeyCheck = .idle
+    @ViewState var modelCatalogs: [String: ModelCatalog.Result] = [:]
+    @ViewState var loadingModelsProvider: String? = nil
+    @ViewState var customModelMode = false
+
+    var activeModelCatalog: ModelCatalog.Result {
+        modelCatalogs[state.provider] ?? ModelCatalog.suggestedResult(provider: state.provider)
+    }
+
+    var allowsCustomModel: Bool {
+        !BrainLaunch.provider(named: state.provider).scripted
+    }
+
+    var isCustomModelSelected: Bool {
+        allowsCustomModel && (customModelMode || !activeModelCatalog.models.contains(state.model))
+    }
+
+    var modelPickerSelection: Binding<ModelPickerSelection> {
+        Binding(
+            get: {
+                if isCustomModelSelected { return .custom }
+                if activeModelCatalog.models.contains(state.model) {
+                    return .model(state.model)
+                }
+                return .model(activeModelCatalog.models.first ?? state.model)
+            },
+            set: { choice in
+                switch choice {
+                case .model(let id):
+                    customModelMode = false
+                    if state.model != id {
+                        state.model = id
+                        state.brainSettingsChanged()
+                    }
+                case .custom:
+                    customModelMode = true
+                }
+            }
+        )
+    }
+
+    var modelCatalogStatus: String? {
+        if loadingModelsProvider == state.provider {
+            return "Loading available models…"
+        }
+        if activeModelCatalog.source == .live {
+            let host = activeModelCatalog.host ?? state.provider
+            let base = "Loaded \(activeModelCatalog.models.count) models from \(host)."
+            if allowsCustomModel
+                && !activeModelCatalog.models.contains(state.model)
+                && !state.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return base + " Current model is custom or not in this list."
+            }
+            return base
+        }
+        return activeModelCatalog.note
+    }
+
+    func syncKeyAccount(for provider: String) {
+        guard !keyDraft.replacing, keyDraft.value.isEmpty,
+              let account = BrainLaunch.provider(named: provider).keyAccount,
+              keyAccount != account else { return }
+        keyAccount = account
+    }
+
+    func loadModels(for provider: String, force: Bool) {
+        guard force || modelCatalogs[provider]?.source != .live else { return }
+        guard ModelCatalog.supportsLiveList(provider: provider) else {
+            modelCatalogs[provider] = ModelCatalog.suggestedResult(provider: provider)
+            return
+        }
+        loadingModelsProvider = provider
+        Task { @MainActor in
+            let p = BrainLaunch.provider(named: provider)
+            let key = p.keyAccount.flatMap { KeychainStore.read(account: $0) }
+            let base = state.brainBaseURL(vendor: p.vendor)
+            let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+            let result = await ModelCatalog.fetch(provider: provider, key: key, baseURL: base,
+                                                  allowCleartext: cleartext, send: Self.sendModelList)
+            modelCatalogs[provider] = result
+            if loadingModelsProvider == provider { loadingModelsProvider = nil }
+        }
+    }
+
+    static func sendModelList(_ request: URLRequest) async -> (Int?, Data) {
+        let config = URLSessionConfiguration.ephemeral
+        if let host = request.url?.host, Disclosure.isLoopback(host: host) {
+            config.connectionProxyDictionary = [:]
+        }
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (data, response) = try? await session.data(for: request) else { return (nil, Data()) }
+        return ((response as? HTTPURLResponse)?.statusCode, Data(data.prefix(ModelCatalog.maxResponseBytes)))
+    }
+
+    var selectedKeyProvider: String? { KeyCheck.provider(forAccount: keyAccount) }
+
+    var selectedKeyEndpoint: String? {
+        guard let provider = selectedKeyProvider else { return nil }
+        let base = KeyCheck.vendor(provider: provider).flatMap { state.brainBaseURL(vendor: $0) }
+        let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+        return KeyCheck.endpoint(provider: provider, baseURL: base, allowCleartext: cleartext)
+    }
+
+    var checkingKey: Bool {
+        if case .checking = keyCheck { return true }
+        return false
+    }
+
+    func keyCheckColor(_ verdict: KeyCheck.Verdict) -> Color {
+        switch verdict {
+        case .valid: return P.landed
+        case .limited, .notVerified: return P.hold
+        case .refused, .unreachable: return P.cutaway
+        }
+    }
+
+    func testSavedKey() {
+        guard !checkingKey, let provider = selectedKeyProvider else { return }
+        let account = keyAccount
+        guard let key = KeychainStore.read(account: account), !key.isEmpty else { return }
+        keyCheck = .checking(forSave: false)
+        Task { @MainActor in
+            let base = KeyCheck.vendor(provider: provider).flatMap { state.brainBaseURL(vendor: $0) }
+            let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+            let outcome = await KeyCheck.inspect(provider: provider, key: key, baseURL: base,
+                                                 allowCleartext: cleartext, send: Self.sendKeyCheck)
+            guard keyAccount == account, !keyDraft.replacing else { return }
+            keyCheck = .done(outcome, saved: false)
+        }
+    }
+
+    func checkAndSaveSettingsKey() {
+        guard keyDraft.canSave, !checkingKey else { return }
+        let account = keyAccount
+        let rawKey = keyDraft.value
+        guard let provider = selectedKeyProvider else {
+            _ = saveSettingsKey()
+            return
+        }
+        keyCheck = .checking(forSave: true)
+        Task { @MainActor in
+            let base = KeyCheck.vendor(provider: provider).flatMap { state.brainBaseURL(vendor: $0) }
+            let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+            let outcome = await KeyCheck.inspect(provider: provider, key: rawKey, baseURL: base,
+                                                 allowCleartext: cleartext, send: Self.sendKeyCheck)
+            guard keyAccount == account, keyDraft.value == rawKey else { return }
+            if outcome.verdict.saves {
+                if saveSettingsKey() {
+                    keyCheck = .done(outcome, saved: true)
+                } else {
+                    keyCheck = .done(outcome, saved: false)
+                }
+            } else {
+                keyCheck = .done(outcome, saved: false)
+            }
+        }
+    }
+
+    @discardableResult
+    func saveSettingsKey() -> Bool {
+        let ok = keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) })
+        if ok {
+            state.keySaved(account: keyAccount)
+            if let savedProvider = KeyCheck.provider(forAccount: keyAccount) {
+                modelCatalogs.removeValue(forKey: savedProvider)
+                if state.provider == savedProvider {
+                    loadModels(for: savedProvider, force: true)
+                }
+            }
+        }
+        return ok
+    }
+
+    static func sendKeyCheck(_ request: URLRequest) async -> (Int?, Data) {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (data, response) = try? await session.data(for: request) else { return (nil, Data()) }
+        return ((response as? HTTPURLResponse)?.statusCode, Data(data.prefix(8192)))
+    }
 
     var models: some View {
         Form {
@@ -216,19 +445,61 @@ struct SettingsView: View {
                 }
                 .onChange(of: keyAccount) { _, _ in
                     keyDraft = KeychainDraft()
+                    keyCheck = .idle
+                }
+                if let endpoint = selectedKeyEndpoint {
+                    LabeledContent("Endpoint") {
+                        Text(endpoint).font(T.mono).foregroundStyle(P.ink2).textSelection(.enabled)
+                    }
                 }
                 if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
                     LabeledContent("Saved in Keychain") {
-                        Button("Replace") { keyDraft.beginReplacement() }
+                        HStack(spacing: 8) {
+                            Button(checkingKey ? "Testing…" : "Test") { testSavedKey() }
+                                .disabled(checkingKey || selectedKeyProvider == nil)
+                            Button("Replace") {
+                                keyDraft.beginReplacement()
+                                keyCheck = .idle
+                            }
+                            .disabled(checkingKey)
+                        }
                     }
                 } else {
                     HStack {
                         SecureField("Paste the key", text: $keyDraft.value)
-                        Button("Save") {
-                            if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
-                                state.keySaved(account: keyAccount)
+                            .onSubmit(checkAndSaveSettingsKey)
+                            .onChange(of: keyDraft.value) { _, newValue in
+                                if case .done(_, let saved) = keyCheck, saved, newValue.isEmpty { return }
+                                keyCheck = .idle
                             }
-                        }.disabled(!keyDraft.canSave)
+                        Button(checkingKey ? "Checking…" : "Check and save") { checkAndSaveSettingsKey() }
+                            .disabled(!keyDraft.canSave || checkingKey)
+                        if keyDraft.replacing {
+                            Button("Cancel") {
+                                keyDraft.cancelReplacement()
+                                keyCheck = .idle
+                            }
+                            .disabled(checkingKey)
+                        }
+                    }
+                }
+                if case .done(let outcome, let saved) = keyCheck {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(outcome.summary(saved: saved))
+                            .font(T.callout)
+                            .foregroundStyle(keyCheckColor(outcome.verdict))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !saved && (outcome.verdict == .refused || outcome.verdict == .unreachable)
+                            && (!KeychainStore.has(account: keyAccount) || keyDraft.replacing)
+                            && keyDraft.canSave {
+                            Button("Save without checking") {
+                                if saveSettingsKey() {
+                                    keyCheck = .done(KeyCheck.Outcome(verdict: .notVerified, host: outcome.host), saved: true)
+                                }
+                            }
+                            .buttonStyle(LinkButton())
+                        }
                     }
                 }
                 if let issue = keyDraft.invalidReason { Text(issue).font(T.callout).foregroundStyle(.red) }
@@ -236,6 +507,15 @@ struct SettingsView: View {
                 Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
+        }
+        .onAppear {
+            syncKeyAccount(for: state.provider)
+            loadModels(for: state.provider, force: false)
+        }
+        .onChange(of: state.provider) { _, newProvider in
+            customModelMode = false
+            syncKeyAccount(for: newProvider)
+            loadModels(for: newProvider, force: false)
         }
     }
 

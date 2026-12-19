@@ -128,4 +128,50 @@ import Testing
         }
         #expect(KeyCheck.keyIssue("sk-" + "valid-ascii-123") == nil)
     }
+
+    @Test func providerAndEndpointResolution() {
+        #expect(KeyCheck.provider(forAccount: "OPENAI_API_KEY") == "OpenAI")
+        #expect(KeyCheck.provider(forAccount: "GEMINI_API_KEY") == "Gemini")
+        #expect(KeyCheck.provider(forAccount: "UNKNOWN_KEY") == nil)
+        #expect(KeyCheck.endpoint(provider: "OpenAI") == "https://api.openai.com/v1")
+        #expect(KeyCheck.endpoint(provider: "OpenAI", baseURL: "https://gw.example/v1/") == "https://gw.example/v1")
+        #expect(KeyCheck.endpoint(provider: "OpenAI", baseURL: "http://gw.example/v1") == "https://api.openai.com/v1")
+        #expect(KeyCheck.endpoint(provider: "OpenAI", baseURL: "http://gw.example/v1", allowCleartext: true)
+            == "http://gw.example/v1")
+        #expect(KeyCheck.endpoint(provider: "Demo") == nil)
+    }
+
+    @Test func inspectReportsHTTPStatusAndReasonAndScrubsEchoedKey() async {
+        let expiredBody = Data("""
+        {"error":{"message":"Your API key has expired. Create a new API key to continue.","code":"expired_secret_key"}}
+        """.utf8)
+        let expired = await KeyCheck.inspect(provider: "OpenAI", key: "sk-" + "valid-shape-12345") { _ in
+            (401, expiredBody)
+        }
+        #expect(expired.verdict == .refused)
+        #expect(expired.status == 401)
+        #expect(expired.host == "api.openai.com")
+        #expect(expired.detail?.contains("Your API key has expired") == true)
+        #expect(expired.detail?.contains("expired_secret_key") == true)
+        #expect(expired.summary(saved: false).contains("HTTP 401"))
+
+        let echoedKey = "sk-" + "test-echo-" + "99887766"
+        let echoBody = Data("{\"error\":{\"message\":\"Bad key \(echoedKey)\"}}".utf8)
+        let scrubbed = await KeyCheck.inspect(provider: "OpenAI", key: echoedKey) { _ in
+            (401, echoBody)
+        }
+        #expect(scrubbed.detail?.contains("99887766") == false)
+        #expect(scrubbed.summary(saved: false).contains("99887766") == false)
+        #expect(scrubbed.detail?.contains("[redacted]") == true)
+
+        var sent = 0
+        let masked = "sk-" + "pro" + String(repeating: "\u{2022}", count: 20) + "tail42"
+        let invalid = await KeyCheck.inspect(provider: "OpenAI", key: masked) { _ in
+            sent += 1
+            return (200, Data())
+        }
+        #expect(sent == 0)
+        #expect(invalid.verdict == .refused)
+        #expect(invalid.detail != nil)
+    }
 }
