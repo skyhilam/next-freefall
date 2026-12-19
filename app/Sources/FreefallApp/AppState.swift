@@ -1196,6 +1196,15 @@ final class AppState: ObservableObject {
         cancelFirstLook("Stopped before it finished.")
     }
 
+    /// Clears the visual Paused state and re-enables input after a stop/takeover.
+    func resumeFromPause() {
+        session?.resumeInput()
+        if label == .paused {
+            label = .idle
+            overlay.model.set(state: .idle)
+        }
+    }
+
     /// Ends a first look that did not finish (Stop, a mode change).
     func cancelFirstLook(_ why: String) {
         guard firstLook else { return }

@@ -133,9 +133,17 @@ public final class ClientSession {
     public private(set) var stopped = false
     private var planning = false
     private var takeoverPending = false
+    /// Brief window after `sendText` where hand follow-through from clicking
+    /// "Run again" or pressing Return does not immediately self-cancel before
+    /// any command runs. Execution (`busy`, queued commands, held input), Esc,
+    /// and the Stop button always interrupt immediately.
+    var submitTakeoverGraceSeconds: Double = 0.8
+    private var launchGraceUntil: Double = 0
     var acceptsTakeover: Bool {
-        config.interruptsOnInput && !takeoverPending && !stopped &&
-            (planning || busy || !executor.held.isEmpty)
+        guard config.interruptsOnInput, !takeoverPending, !stopped else { return false }
+        if busy || !queue.isEmpty || !executor.held.isEmpty { return true }
+        guard planning else { return false }
+        return clock.now() >= launchGraceUntil
     }
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
@@ -504,12 +512,14 @@ public final class ClientSession {
     public func resumeInput() {
         stopped = false
         tap?.resetKillSwitch()
+        tap?.resetMoves()
     }
 
     /// `replay: true` (History's replay) asks the brain to start it as a
     /// model task: the title may be model text, so it is never remembered.
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
+        launchGraceUntil = clock.now() + submitTakeoverGraceSeconds
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
@@ -1366,6 +1376,7 @@ public final class ClientSession {
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
+        launchGraceUntil = 0
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }

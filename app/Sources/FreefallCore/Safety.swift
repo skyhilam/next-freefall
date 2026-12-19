@@ -123,6 +123,10 @@ public struct InputArbiter: Sendable {
         moves.removeAll()
     }
 
+    /// Drops earlier pointer-motion samples so motion before a new task starts
+    /// cannot combine with a stray event afterwards.
+    public mutating func clearMoves() { moves.removeAll() }
+
     public mutating func observe(_ e: ObservedInput, agentBusy: Bool) -> Decision {
         if e.isOurs { return .ignore }
         if e.kind == .flagsChanged, let f = e.flags {

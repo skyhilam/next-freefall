@@ -71,6 +71,7 @@ public final class UserInputTap {
     }
 
     public func resetKillSwitch() { arbiter.killSwitch.reset() }
+    public func resetMoves() { arbiter.clearMoves() }
 
     /// Install on the main run loop. Needs Accessibility or Input Monitoring;
     /// returns false (and sets `error`) when the system refuses.

@@ -109,3 +109,16 @@ import Testing
     #expect(fullLog.contains("open \"Downloads\"\t11.09 s"))
     #expect(fullLog.contains("say \"Checking\"\t1.49 s"))
 }
+
+@MainActor
+@Test func resumeFromPauseReturnsPausedLabelToIdle() {
+    let suite = "ai.freefall.app.resume-pause-tests"
+    let d = UserDefaults(suiteName: suite)!
+    d.removePersistentDomain(forName: suite)
+    defer { d.removePersistentDomain(forName: suite) }
+
+    let state = AppState(store: d)
+    state.label = .paused
+    state.resumeFromPause()
+    #expect(state.label == .idle)
+}

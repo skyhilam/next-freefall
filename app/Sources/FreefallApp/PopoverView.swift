@@ -33,6 +33,9 @@ struct PopoverView: View {
             if state.status == .connected {
                 sending.padding(.horizontal, 14).padding(.bottom, 10)
             }
+            if state.status == .connected && state.label == .paused {
+                pausedNotice.padding(.horizontal, 14).padding(.bottom, 10)
+            }
             if let offer = state.modelOffer {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
@@ -140,6 +143,17 @@ struct PopoverView: View {
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    var pausedNotice: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "pause.circle.fill").font(.system(size: 11)).foregroundStyle(P.hold)
+            Text("Paused after last stop. Send a task or resume.")
+                .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("Resume") { state.resumeFromPause() }.buttonStyle(LinkButton())
+        }
+        .accessibilityElement(children: .contain)
     }
 
     var header: some View {
