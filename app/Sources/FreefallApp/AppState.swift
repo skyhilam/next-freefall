@@ -533,7 +533,11 @@ final class AppState: ObservableObject {
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
-        pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .assistive
+        // Unified pointer tolerance: ignore minor drift while deliberate moves, clicks, keys and Esc still stop Drive.
+        pointerTolerance = .assistive
+        if d.string(forKey: "pointerTolerance") != PointerTolerance.assistive.rawValue {
+            d.set(PointerTolerance.assistive.rawValue, forKey: "pointerTolerance")
+        }
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning

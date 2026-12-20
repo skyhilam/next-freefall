@@ -864,8 +864,7 @@ class Session:
                     if is_escape
                     else (
                         "Stopped: mouse or keyboard input detected (Drive takeover). "
-                        "Keep pointer still after starting, or set Pointer tolerance "
-                        "to Assistive in Settings > Safety."
+                        "Deliberate pointer movement, clicks, or keys pause Drive."
                     )
                 )
                 await self.stop(reason=reason)

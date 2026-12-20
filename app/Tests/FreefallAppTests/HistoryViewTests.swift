@@ -132,10 +132,17 @@ import Testing
 
     let unsetState = AppState(store: d)
     #expect(unsetState.pointerTolerance == .assistive)
+    #expect(d.string(forKey: "pointerTolerance") == "assistive")
 
     d.set("standard", forKey: "pointerTolerance")
-    let explicitState = AppState(store: d)
-    #expect(explicitState.pointerTolerance == .standard)
+    let legacyStandard = AppState(store: d)
+    #expect(legacyStandard.pointerTolerance == .assistive)
+    #expect(d.string(forKey: "pointerTolerance") == "assistive")
+
+    d.set("sensitive", forKey: "pointerTolerance")
+    let legacySensitive = AppState(store: d)
+    #expect(legacySensitive.pointerTolerance == .assistive)
+    #expect(d.string(forKey: "pointerTolerance") == "assistive")
 
     #expect(Step.summary(for: "double 435 385", ok: false, error: "stale_target") == "Double-clicked (stale_target)")
     #expect(Step.summary(for: "double 435 385", ok: true, error: nil) == "Double-clicked")
