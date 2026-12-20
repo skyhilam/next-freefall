@@ -697,8 +697,14 @@ public final class Executor {
             var dir: ObjCBool = false
             return fm.fileExists(atPath: p, isDirectory: &dir) && dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: p)
         }
+        let isFile: (String) -> Bool = { p in
+            var dir: ObjCBool = false
+            return fm.fileExists(atPath: p, isDirectory: &dir) && !dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: p)
+        }
         if let t = OpenTarget.resolve(name, home: fm.homeDirectoryForCurrentUser.path, isFolder: isFolder,
-                                      list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }) {
+                                      list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] },
+                                      isFile: isFile,
+                                      realPath: { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }) {
             return t
         }
         if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
@@ -736,6 +742,13 @@ public final class Executor {
             // Finder, never the folder's default handler: a folder only ever shows in Finder.
             guard let finder = ws.urlForApplication(withBundleIdentifier: "com.apple.finder") else { return "open_failed" }
             ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: finder, configuration: cfg) { _, e in
+                failed = e != nil
+                done.signal()
+            }
+        case .previewFile(let path):
+            // Preview only, never an arbitrary default handler: read-only image/PDF viewing.
+            guard let preview = ws.urlForApplication(withBundleIdentifier: "com.apple.Preview") else { return "open_failed" }
+            ws.open([URL(fileURLWithPath: path)], withApplicationAt: preview, configuration: cfg) { _, e in
                 failed = e != nil
                 done.signal()
             }
@@ -795,6 +808,9 @@ public final class Executor {
         case .folder:
             kind = "folder"
             if targetApp != nil { return fail("off_target_app") }
+        case .previewFile:
+            kind = "file"
+            if targetApp != nil { return fail("off_target_app") }
         }
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
@@ -824,7 +840,7 @@ public final class Executor {
             case .link(let url, let browser):
                 // A following key must not go to the app used before the link.
                 lastPID = (browser ?? defaultHandler(url)).flatMap { runningPID($0.path) }
-            case .folder: break
+            case .folder, .previewFile: break
             }
         }
         var observed = ["open": kind]

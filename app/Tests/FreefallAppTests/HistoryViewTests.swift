@@ -122,3 +122,22 @@ import Testing
     state.resumeFromPause()
     #expect(state.label == .idle)
 }
+
+@MainActor
+@Test func pointerToleranceDefaultsToAssistiveAndStepSummaryShowsErrors() {
+    let suite = "ai.freefall.app.autonomy-defaults-tests"
+    let d = UserDefaults(suiteName: suite)!
+    d.removePersistentDomain(forName: suite)
+    defer { d.removePersistentDomain(forName: suite) }
+
+    let unsetState = AppState(store: d)
+    #expect(unsetState.pointerTolerance == .assistive)
+
+    d.set("standard", forKey: "pointerTolerance")
+    let explicitState = AppState(store: d)
+    #expect(explicitState.pointerTolerance == .standard)
+
+    #expect(Step.summary(for: "double 435 385", ok: false, error: "stale_target") == "Double-clicked (stale_target)")
+    #expect(Step.summary(for: "double 435 385", ok: true, error: nil) == "Double-clicked")
+    #expect(Step.summary(for: "double 435 385", ok: false, error: "  ") == "Double-clicked")
+}

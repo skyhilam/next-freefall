@@ -314,11 +314,18 @@ def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
     return keys in GLOBAL_COMBOS[resolve_platform(platform)]
 
 
+_PREVIEW_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".tiff", ".tif", ".bmp", ".pdf")
+_PREVIEW_APPS = ("preview", "預覽程式", "预览")
+
+
 def same_app(opened: str, front: str) -> bool:
     """Is `front` (the frontmost app's name) what `open "opened"` asked for?
-    Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder."""
+    Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder;
+    an image or PDF opens in Preview."""
     a = opened.strip().lower().removesuffix(".app").strip()
     b = front.strip().lower().removesuffix(".app").strip()
+    if bool(a and b) and a.endswith(_PREVIEW_EXTS) and b in _PREVIEW_APPS:
+        return True
     return bool(a and b) and (a in b or b in a or b == "finder")
 
 

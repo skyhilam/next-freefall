@@ -30,7 +30,7 @@ public struct SessionConfig {
     public var captureEnabled = true
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
-    public var staleMs: Double = 1500
+    public var staleMs: Double = 3000
     /// The companion flies to each pointer or element action. It flies
     /// alongside the action: the action never waits for it to land.
     public var flyToTargets = true
@@ -137,7 +137,7 @@ public final class ClientSession {
     /// "Run again" or pressing Return does not immediately self-cancel before
     /// any command runs. Execution (`busy`, queued commands, held input), Esc,
     /// and the Stop button always interrupt immediately.
-    var submitTakeoverGraceSeconds: Double = 0.8
+    var submitTakeoverGraceSeconds: Double = 2.5
     private var launchGraceUntil: Double = 0
     var acceptsTakeover: Bool {
         guard config.interruptsOnInput, !takeoverPending, !stopped else { return false }

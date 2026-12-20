@@ -226,3 +226,21 @@ def test_input_nack_records_takeover_and_escape_stop_notes(monkeypatch):
     escaped = asyncio.run(run("escape"))
     assert escaped["state"] == "stopped"
     assert any("Esc / Stop" in n for n in escaped["notes"])
+
+
+def test_open_accepts_macos_narrow_space_and_same_app_matches_preview():
+    from freefall.brain.loop import same_app
+    from freefall.commands import Command, parse_line
+
+    path = "~/Downloads/Screenshot 2026-12-20 at 2.38.52\u202fAM.png"
+    parsed = parse_line(f'open "{path}"')
+    assert isinstance(parsed, Command)
+    assert parsed.verb == "open"
+    assert parsed.args["text"] == path
+
+    assert not isinstance(parse_line('open "bad\nline"'), Command)
+    assert not isinstance(parse_line('open "bad\x00file"'), Command)
+
+    assert same_app("~/Downloads/shot.png", "Preview")
+    assert same_app("~/Desktop/doc.pdf", "預覽程式")
+    assert not same_app("Safari", "Preview")
