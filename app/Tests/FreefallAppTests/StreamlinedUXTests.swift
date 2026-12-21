@@ -241,6 +241,7 @@ private func writeOffscreenPNG(_ view: NSView, to url: URL) throws {
         Step(id: "c2", line: "type \"Ready\"", text: "Typed \"Ready\"", status: .done, act: 140),
         Step(id: "c3", line: "click 500 240", text: "Click Send", status: .waiting),
     ]
+    state.brainSession = "audit"
     state.tasks = [active]
     state.label = .waiting
     state.overlay.model.requestConfirm(id: "k1", summary: "Send email to team", countdown: 5)
@@ -249,6 +250,7 @@ private func writeOffscreenPNG(_ view: NSView, to url: URL) throws {
     try captureIfRequested("active-confirm")
     state.overlay.model.answerConfirm(false)
     state.tasks = []
+    state.brainSession = nil
 
     // 4. paused
     state.label = .paused

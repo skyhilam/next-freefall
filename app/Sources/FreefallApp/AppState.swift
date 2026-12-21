@@ -174,6 +174,32 @@ enum TaskBook {
         }
         return nil
     }
+
+    /// Marks stale `active`/`queued` records from ended sessions as `stopped`
+    /// so Popover/Recent never display a fake running timer after relaunch or
+    /// brain restart. Synthetic preview/test rows (`run == nil`) are preserved
+    /// when `activeSession != nil`.
+    static func closeStale(_ tasks: [TaskRecord], activeSession: String? = nil) -> [TaskRecord] {
+        let prefix = activeSession.map { run(session: $0, task: "") }
+        return tasks.map { task in
+            guard task.state == "active" || task.state == "queued" else { return task }
+            let belongsToActive: Bool
+            if let prefix {
+                if let r = task.run {
+                    belongsToActive = r.hasPrefix(prefix)
+                } else {
+                    belongsToActive = true
+                }
+            } else {
+                belongsToActive = false
+            }
+            guard !belongsToActive else { return task }
+            var closed = task
+            closed.state = "stopped"
+            closed.ended = closed.ended ?? closed.started
+            return closed
+        }
+    }
 }
 
 enum ConnectionStatus: Equatable { case off, connecting, connected, unreachable(String) }
@@ -876,7 +902,13 @@ final class AppState: ObservableObject {
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
-    var current: TaskRecord? { tasks.first { $0.state == "active" } }
+    var current: TaskRecord? {
+        if let sid = brainSession {
+            let prefix = TaskBook.run(session: sid, task: "")
+            return tasks.first { $0.state == "active" && ($0.run == nil || ($0.run?.hasPrefix(prefix) ?? false)) }
+        }
+        return tasks.first { $0.state == "active" && $0.run == nil }
+    }
     var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
 
     // MARK: - Session
@@ -1096,6 +1128,13 @@ final class AppState: ObservableObject {
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
+            if self.brainSession != created.session {
+                let closed = TaskBook.closeStale(self.tasks, activeSession: created.session)
+                if closed != self.tasks {
+                    self.tasks = closed
+                    HistoryStore.save(closed, session: created.session)
+                }
+            }
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
             self.brainReportsDecider = created.decider
@@ -1854,7 +1893,8 @@ enum HistoryStore {
     }
     static func load() -> [TaskRecord] {
         guard enabled, let d = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
+        let decoded = (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
+        return TaskBook.closeStale(decoded)
     }
     static func save(_ t: [TaskRecord], session: String?) {
         guard enabled else { return }

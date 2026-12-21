@@ -96,3 +96,56 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(!tasks.contains { $0.id == "stale" })
     #expect(tasks.contains { $0.title == "B" && $0.state == "active" })
 }
+
+@Test func closeStaleStopsZombieEntriesAndKeepsCurrentSessionAndPreviews() {
+    let t0 = Date(timeIntervalSince1970: 1000)
+    let t1 = Date(timeIntervalSince1970: 1020)
+    let records = [
+        TaskRecord(id: "old_active", run: "s_old/2", title: "Zombie active", state: "active", started: t0, mode: "drive",
+                   steps: [step("c1", "wait 100")]),
+        TaskRecord(id: "old_queued", run: "s_old/3", title: "Zombie queued", state: "queued", started: t0, mode: "drive"),
+        TaskRecord(id: "live_active", run: "s_new/1", title: "Live active", state: "active", started: t1, mode: "drive"),
+        TaskRecord(id: "preview", run: nil, title: "Preview", state: "active", started: t1, mode: "dry-run"),
+        TaskRecord(id: "finished", run: "s_old/1", title: "Done", state: "done", started: t0, ended: t1, mode: "drive"),
+    ]
+
+    let relaunch = TaskBook.closeStale(records)
+    #expect(relaunch.map(\.state) == ["stopped", "stopped", "stopped", "stopped", "done"])
+    #expect(relaunch[0].ended == t0)
+    #expect(relaunch[0].steps.map(\.line) == ["wait 100"])
+    #expect(relaunch[1].ended == t0)
+    #expect(relaunch[4].ended == t1)
+
+    let connected = TaskBook.closeStale(records, activeSession: "s_new")
+    #expect(connected.map(\.state) == ["stopped", "stopped", "active", "active", "done"])
+    #expect(connected[0].ended == t0)
+    #expect(connected[2].ended == nil)
+}
+
+@MainActor
+@Test func appStateCurrentIgnoresStalePersistedActiveRecords() throws {
+    let suite = "ai.freefall.taskbook-current-tests"
+    let store = try #require(UserDefaults(suiteName: suite))
+    store.removePersistentDomain(forName: suite)
+    defer { store.removePersistentDomain(forName: suite) }
+
+    let state = AppState(store: store)
+    let t0 = Date(timeIntervalSince1970: 1000)
+    state.brainSession = nil
+    state.tasks = [
+        TaskRecord(id: "stale", run: "s_old/2", title: "Old active", state: "active", started: t0, mode: "drive"),
+    ]
+    #expect(state.current == nil)
+
+    state.brainSession = "s_new"
+    #expect(state.current == nil)
+
+    let live = TaskRecord(id: "live", run: "s_new/1", title: "New active", state: "active", started: t0, mode: "drive")
+    state.tasks.insert(live, at: 0)
+    #expect(state.current?.id == "live")
+
+    state.tasks = [
+        TaskRecord(id: "preview", run: nil, title: "Preview", state: "active", started: t0, mode: "dry-run"),
+    ]
+    #expect(state.current?.id == "preview")
+}
