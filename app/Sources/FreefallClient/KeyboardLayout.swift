@@ -117,12 +117,11 @@ public final class KeyboardLayout {
         if unchanged { return }
 
         var next = Self.table(for: source, kbdType: kbdType)
-        // For non-Latin layouts (e.g. Cyrillic/Kazakh), merge ASCII-capable
-        // fallback keys so Latin shortcuts like `cmd+c` / `cmd+l` still resolve.
+        // For non-Latin layouts (e.g. Cyrillic/Kazakh/Cangjie), merge ASCII-capable
+        // fallback keys so Latin shortcuts like `cmd+c` / `cmd+l` / `cmd+.` resolve
+        // to main keyboard keys rather than missing entries or keypad codes.
         if let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue() {
-            for (k, v) in Self.table(for: ascii, kbdType: kbdType) where next[k] == nil {
-                next[k] = v
-            }
+            next = Self.merge(primary: next, fallback: Self.table(for: ascii, kbdType: kbdType))
         }
 
         lock.lock()
@@ -130,6 +129,24 @@ public final class KeyboardLayout {
         cache = next
         warmed = true
         lock.unlock()
+    }
+
+    static let mainCodes: [UInt16] = Array(0...50) + [93, 94]
+    static let auxCodes: [UInt16] = Array(65..<128)
+    private static let mainCodeSet = Set(mainCodes)
+
+    static func merge(primary: [String: KeyStroke], fallback: [String: KeyStroke]) -> [String: KeyStroke] {
+        var out = primary
+        for (k, v) in fallback {
+            if let existing = out[k] {
+                if !mainCodeSet.contains(existing.code) && mainCodeSet.contains(v.code) {
+                    out[k] = v
+                }
+            } else {
+                out[k] = v
+            }
+        }
+        return out
     }
 
     static func buildTable(probe: (UInt16, UInt32) -> String?) -> [String: KeyStroke] {
@@ -146,8 +163,6 @@ public final class KeyboardLayout {
         // Scan main keyboard keys across unshifted/Shift/Option layers before
         // keypad/extended codes so keypad keys never shadow shifted punctuation
         // (e.g. KeypadEquals vs Shift+0 on ISO layouts).
-        let mainCodes: [UInt16] = Array(0...50) + [93, 94]
-        let auxCodes: [UInt16] = Array(65..<128)
         var out: [String: KeyStroke] = [:]
         for codes in [mainCodes, auxCodes] {
             for layer in layers {

@@ -11,8 +11,8 @@ enum DrawMetrics {
     static let badge: CGFloat = 26
     static let close: CGFloat = 18
     static let cardWidth: CGFloat = 260
-    static let answerWidth: CGFloat = 380
-    static let answerMaxHeight: CGFloat = 420
+    static let answerWidth: CGFloat = 440
+    static let answerMaxHeight: CGFloat = 500
     /// The Freefall mark (an "F" disc) that starts every label, pill and text,
     /// so no drawn word passes for the system's or another app's. Its width
     /// with the gap after it.
@@ -462,7 +462,6 @@ struct AnswerCard: View {
         .frame(width: DrawMetrics.answerWidth, alignment: .leading)
         .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous))
         .contentShape(Rectangle())
-        .onTapGesture(perform: onClose)
         // Belt and braces with attributed(): no URL ever opens from the card.
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
@@ -498,17 +497,17 @@ struct AnswerCard: View {
             inline(t).font(.system(size: level == 1 ? 15 : 13.5, weight: .semibold)).foregroundStyle(Theme.Palette.ink)
                 .padding(.top, 2)
         case .paragraph(let t):
-            inline(t).font(.system(size: 13)).foregroundStyle(Theme.Palette.ink).fixedSize(horizontal: false, vertical: true)
+            inline(t).font(.system(size: 13)).foregroundStyle(Theme.Palette.ink).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
         case .bullet(let t):
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Circle().fill(accent).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-                inline(t).font(.system(size: 13)).foregroundStyle(Theme.Palette.ink).fixedSize(horizontal: false, vertical: true)
+                inline(t).font(.system(size: 13)).foregroundStyle(Theme.Palette.ink).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             }
         case .numbered(let n, let t):
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text("\(n)").font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(.white)
                     .frame(width: 18, height: 18).background(Circle().fill(accent))
-                inline(t).font(.system(size: 13)).foregroundStyle(Theme.Palette.ink).fixedSize(horizontal: false, vertical: true)
+                inline(t).font(.system(size: 13)).foregroundStyle(Theme.Palette.ink).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             }
         case .code(let t):
             Text(t).font(Theme.Typography.mono).foregroundStyle(Theme.Palette.ink)

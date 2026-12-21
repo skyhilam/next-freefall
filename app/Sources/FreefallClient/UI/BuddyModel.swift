@@ -129,7 +129,7 @@ public final class BuddyModel: ObservableObject {
 
     public func setLabel(_ label: String, detail: String? = nil) {
         let s = BuddyState(label: label)
-        set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
+        set(state: s, text: (s == .working || s == .waiting) ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
 
     public func set(state s: BuddyState, text: String? = nil) {

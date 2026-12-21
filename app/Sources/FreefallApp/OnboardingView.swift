@@ -350,7 +350,7 @@ struct OnboardingView: View {
                 privateAppRow
                 Text(state.sendingText + ".").font(.callout).foregroundStyle(OB.ink2)
             } else {
-                Text(Disclosure.privateModeHint + " Turn it on here or later in Settings > Privacy.")
+                Text(Disclosure.privateModeHint + " Turn it on here or later in Settings > Safety & Privacy.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -408,7 +408,7 @@ struct OnboardingView: View {
             }
         }
         if grantedCount < 3 {
-            Text("Not now? Continue, and turn them on later in Settings > Privacy. If macOS asks to quit and reopen, setup comes back here.")
+            Text("Not now? Continue, and turn them on later in Settings > Safety & Privacy. If macOS asks to quit and reopen, setup comes back here.")
                 .font(.callout).foregroundStyle(OB.ink2).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -501,20 +501,14 @@ struct OnboardingView: View {
                            hint: "Dry run: Freefall looks and plans on your real screen, and clicks nothing. Uses the model you picked.")
                 if let line = demoLine { Text(line).font(.callout).foregroundStyle(OB.ink2).lineLimit(2) }
             }
-            HStack(spacing: 12) {
-                Text("Mode").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
-                OBSegments(label: "Mode", options: [(InputMode.background, "Background: acts for you"),
-                                                    (.guide, "Guide: points, you click")],
-                           selection: $state.mode)
-            }
             VStack(alignment: .leading, spacing: 6) {
                 safetyRow(lead: HStack(spacing: 4) { OBKeycap(text: "esc", small: true); OBKeycap(text: "esc", small: true) },
-                          text: "Press Esc twice to stop everything, any time.",
-                          spoken: "Press Escape twice to stop everything, any time.")
+                          text: "Move your mouse or press Esc twice to stop everything, any time.",
+                          spoken: "Move your mouse or press Escape twice to stop everything, any time.")
                 safetyRow(lead: Image(systemName: "hand.raised.fill").font(.system(size: 16, weight: .semibold)).foregroundStyle(OB.ink),
                           text: state.confirmRisky
                             ? "It asks first before sends, deletes, purchases, payments and passwords."
-                            : "Asking first is off. Turn it on in Settings > Safety.")
+                            : "Asking first is off. Turn it on in Settings > Safety & Privacy.")
             }
             VStack(spacing: 10) {
                 OBSwitch(title: "Open Freefall at login", detail: launchNote,

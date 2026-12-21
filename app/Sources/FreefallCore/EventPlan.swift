@@ -127,17 +127,34 @@ public enum EventPlanner {
             var evs: [OSEvent] = []
             var chunk = ""
             var units = 0
-            for ch in text {
-                let u = ch.utf16.count
-                if units + u > typeChunk {
+            func flushChunk() {
+                if !chunk.isEmpty {
                     evs.append(OSEvent(.unicode, flags: f, text: chunk))
                     chunk = ""
                     units = 0
                 }
+            }
+            for ch in text {
+                if ch == "\n" || ch == "\r" || ch == "\r\n" {
+                    flushChunk()
+                    evs.append(OSEvent(.keyDown, key: "return", flags: f))
+                    evs.append(OSEvent(.keyUp, key: "return", flags: f))
+                    continue
+                }
+                if ch == "\t" {
+                    flushChunk()
+                    evs.append(OSEvent(.keyDown, key: "tab", flags: f))
+                    evs.append(OSEvent(.keyUp, key: "tab", flags: f))
+                    continue
+                }
+                let u = ch.utf16.count
+                if units + u > typeChunk {
+                    flushChunk()
+                }
                 chunk.append(ch)
                 units += u
             }
-            if !chunk.isEmpty { evs.append(OSEvent(.unicode, flags: f, text: chunk)) }
+            flushChunk()
             return evs
         case .press(let keys):
             let mods = keys.filter(Keys.isModifier)

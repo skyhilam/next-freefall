@@ -1,6 +1,8 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
+import json
 import math
 import os
 import uuid
@@ -11,7 +13,7 @@ from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import STOPPED_BEFORE_SEND, Brain, same_app
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -19,6 +21,7 @@ from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
+from ..types import Frame
 
 
 def target(cmd, frame):
@@ -81,20 +84,70 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
+MAX_INSPECT_BYTES = 4 * 1024 * 1024
+MAX_INSPECT_EDGE = 4096
+
+
+def _decode_inspect_crop(observed: object, frame: Frame, cmd: Command) -> Frame | None:
+    """Validate an optional high-resolution `inspect` crop sent by the client."""
+    if not isinstance(observed, dict):
+        return None
+    payload = observed.get("inspect")
+    if not isinstance(payload, dict):
+        return None
+    encoded = payload.get("jpeg") or payload.get("png")
+    if not isinstance(encoded, str) or not encoded:
+        return None
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+        if not raw or len(raw) > MAX_INSPECT_BYTES:
+            return None
+        with Image.open(BytesIO(raw), formats=["PNG", "JPEG"]) as img:
+            w, h = img.size
+            if not (1 <= w <= MAX_INSPECT_EDGE and 1 <= h <= MAX_INSPECT_EDGE and w * h <= 16_000_000):
+                return None
+            out = img.convert("RGB")
+            buf = BytesIO()
+            out.save(buf, "JPEG", quality=95)
+    except Exception:
+        return None
+    a = cmd.args
+    left, top = max(0, a["x"]), max(0, a["y"])
+    right, bottom = min(frame.width, a["x"] + a["w"]), min(frame.height, a["y"] + a["h"])
+    box = (left, top, right, bottom)
+    return Frame(
+        jpeg=buf.getvalue(),
+        width=w,
+        height=h,
+        t=frame.t,
+        display=frame.display,
+        label=f"inspect {box}",
+        meta={"inspect_source": "high_res"},
+    )
+
+
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     if cmd.verb in READS_ITS_FRAME:
         return False  # posts no input; its zoom comes from the turn's own frame (public #938)
     point = target(cmd, frame)
-    if not point or latest is frame or now - frame.t <= 1.5:
+    if not point or latest is frame:
         return False
-    if (frame.width, frame.height, frame.meta.get("display")) != (
+    if (
+        frame.width,
+        frame.height,
+        frame.meta.get("display"),
+        frame.meta.get("region"),
+    ) != (
         latest.width,
         latest.height,
         latest.meta.get("display"),
+        latest.meta.get("region"),
     ):
         return True
+    if now - frame.t <= 1.5:
+        return False
     if frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
@@ -103,9 +156,22 @@ def stale(cmd, frame, latest, now):
 
     def pixels(f):
         with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
+            return im.convert("RGB").crop(box).tobytes()
 
-    return pixels(frame) != pixels(latest)
+    b0, b1 = pixels(frame), pixels(latest)
+    if b0 == b1:
+        return False
+    n_px = min(len(b0), len(b1)) // 3
+    if n_px <= 0:
+        return b0 != b1
+    total_diff = 0
+    changed_px = 0
+    for i in range(0, n_px * 3, 3):
+        d = max(abs(b1[i] - b0[i]), abs(b1[i + 1] - b0[i + 1]), abs(b1[i + 2] - b0[i + 2]))
+        total_diff += d
+        if d > 10:
+            changed_px += 1
+    return (total_diff / n_px) > 4.0 or (changed_px / n_px) >= 0.05
 
 
 def _reported_name(name: str) -> str:
@@ -177,15 +243,22 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
-        )
+        confirming = getattr(s, "confirming", None)
+        if confirming is not None:
+            confirming.add(key)
+        try:
+            approved = await s.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+                countdown_s=60,
+            )
+        finally:
+            if confirming is not None:
+                confirming.discard(key)
         await s.label("Working")
         return approved is True
 
@@ -327,7 +400,22 @@ class WireSink(Executor):
             # after recovery this line still belongs to its pre-hold frame.
             return ExecResult(cmd, error=s.held_message())
         s.sent_cmd_id = s.cmd_id
-        reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        in_flight = getattr(s, "in_flight_cmds", None)
+        if in_flight is not None:
+            in_flight[s.cmd_id] = {
+                "cmd_id": s.cmd_id,
+                "verb": cmd.verb,
+                "label": action_name(cmd),
+                "mouse": cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse",
+                "frame_seq": frame.seq,
+                "display": frame.meta.get("display"),
+                "sent_t": decided,
+            }
+        try:
+            reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        finally:
+            if in_flight is not None:
+                in_flight.pop(s.cmd_id, None)
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
         if cmd.verb in MUTATING:
@@ -354,6 +442,8 @@ class WireSink(Executor):
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
+        if cmd.verb == "inspect" and observed is not None:
+            result.inspect_frame = _decode_inspect_crop(observed, frame, cmd)
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
             result.opened_kind = observed["open"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
@@ -383,6 +473,16 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+DRIVE_RECOVERY_HINTS = {
+    "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or work in an app "
+    "window already visible on screen.",
+    "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first or "
+    "try another visible control.",
+    "off_target_element": "that element is not in the current app's element list. Use an element listed this turn "
+    "or click the visible target by coordinates.",
+    "ax_focus_failed": "accessibility focus is not supported on that control. Click the visible target directly by "
+    "coordinates instead of asking the user to click it.",
+}
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -396,9 +496,14 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    if mode in ("background", "dry-run"):
+        return RECOVERY_HINTS.get(code)
+    if mode == "drive":
+        return DRIVE_RECOVERY_HINTS.get(code)
+    return None
 
 
 def client_to_session(at, frame):
@@ -456,6 +561,7 @@ class SessionBrain(Brain):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._last_state_t = getattr(getattr(self.executor, "s", None), "state_t", 0.0)
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
@@ -465,6 +571,21 @@ class SessionBrain(Brain):
         another app is in front, or before the first report."""
         name = self.executor.s.state.get("frontmost_app")
         return name if isinstance(name, str) else None
+
+    def client_state_hint(self):
+        state_hint = {k: v for k, v in self.executor.s.state.items() if k not in ("ax_focus", "drive_consent")}
+        if not state_hint:
+            return None
+        hint = "Client state (untrusted): " + json.dumps(state_hint)[:1024]
+        front = state_hint.get("frontmost_app")
+        if isinstance(front, str) and front.strip().lower() == "freefall" and self.executor.s.mode == "drive":
+            hint += (
+                "\nNote: frontmost_app is Freefall's own UI (from submitting the prompt). "
+                "If the intended target app/window is visible on screen and the user did not forbid "
+                'switching focus, click inside that window or use open "App" yourself instead of '
+                "asking the user to click it."
+            )
+        return hint
 
     def notes_app(self):
         """The target app when the session has one (input goes only there),
@@ -559,6 +680,15 @@ class SessionBrain(Brain):
             return  # too long for Windows Drive: no command id, the model splits it next turn
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
+            cur_state_t = getattr(s, "state_t", 0.0)
+            if cur_state_t != self._last_state_t:
+                self._last_state_t = cur_state_t
+                self._released_keys_live.clear()
+                self._released_mouse_live = False
+                self._released_all_live = False
+                self._held_button = None
+        if self.refuses_hold_conflict(cmd, timing, assessment):
+            return
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
         # Where the line will act, so the overlay can fly there while the gate
@@ -593,12 +723,24 @@ class SessionBrain(Brain):
             # the model gets the feedback line, nothing was acted on, the run
             # goes on. Interrupting here dropped the turn's `done` (public #938).
             return
+        if error in ("nack:pointer", "nack:keyboard", "nack:user-input") and self._user_yield_active:
+            label = action_name(cmd)
+            if label not in self._user_yield_partial_cmds:
+                self._user_yield_partial_cmds.append(label)
+            self._done_summary = None
+            self._refused_turn = True
+            self.interrupted.set()
+            return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self.interrupt("command rejected")
             if error == "stale_target":
+                self.feedback.append(
+                    f"{cmd.raw} did not run (stale_target): the screen changed while planning. "
+                    "Check the fresh screenshot and retry or choose an updated target."
+                )
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
@@ -618,6 +760,91 @@ class SessionBrain(Brain):
                     x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
                     hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
+
+    async def _wait_for_user_yield_resume(self) -> str | None:
+        s = self.executor.s
+        while True:
+            if s.stopping or self.killswitch.stopped:
+                return "Stopped by user."
+            if s.has_pending_confirmation():
+                return "Stopped: confirmation pending; approve or decline manually before continuing."
+            now = s.clock.now()
+            if now - self._user_yield_started_t > s.user_yield_max_wait_s:
+                return "Stopped: user input lasted past the auto-resume wait limit; resume manually when ready."
+            quiet_elapsed = now - s._last_user_activity_t
+            if quiet_elapsed < s.user_yield_quiet_s:
+                await asyncio.sleep(min(0.05, max(0.005, s.user_yield_quiet_s / 4)))
+                continue
+            if s.frames_held is not None:
+                return f"Stopped: screen frames are held ({s.frames_held}); resume manually once clear."
+            cutoff = s._last_user_activity_t
+            s.fresh_after = cutoff
+            frame = await s.ring.wait_for(
+                lambda f: f.t > cutoff and s.frame_hold(f) is None,
+                timeout=s.user_yield_frame_wait_s,
+            )
+            if s.stopping or self.killswitch.stopped:
+                return "Stopped by user."
+            if s.has_pending_confirmation():
+                return "Stopped: confirmation pending; approve or decline manually before continuing."
+            if s._last_user_activity_t > cutoff:
+                continue
+            if frame is None:
+                return "Stopped: no fresh screen frame observed after your input; resume manually when ready."
+            cur_front_raw = s.state.get("frontmost_app")
+            cur_front = cur_front_raw if isinstance(cur_front_raw, str) and cur_front_raw.strip() else None
+            pre_front = self._user_yield_pre_frontmost
+            if s.private_capture and s.target_app:
+                if not cur_front or not same_app(s.target_app, cur_front):
+                    return (
+                        f"Stopped: target app ({s.target_app}) is no longer confirmed in front after your input; "
+                        "resume manually when ready."
+                    )
+            else:
+                if pre_front and pre_front.lower() != "freefall":
+                    if cur_front is None:
+                        return "Stopped: active window is unclear after your input; resume manually when ready."
+                    if cur_front.lower() == "freefall":
+                        return "Stopped: Freefall is in front after your input; focus your target app and resume manually."
+                    if not same_app(pre_front, cur_front):
+                        return (
+                            f"Stopped: active app changed from {pre_front} to {cur_front} during your input; "
+                            "resume manually if you want to continue there."
+                        )
+                elif pre_front and pre_front.lower() == "freefall" and (
+                    cur_front is None or cur_front.lower() == "freefall"
+                ):
+                    return "Stopped: target app is still unclear (Freefall is in front); focus it and resume manually."
+
+            parts = [
+                f"User {self._user_yield_scope or 'input'} ended and the screen is quiet. "
+                "Re-observe the fresh screenshot, focus, and task progress before acting."
+            ]
+            if self._user_yield_partial_cmds:
+                joined = ", ".join(self._user_yield_partial_cmds)
+                parts.append(
+                    f"Interrupted mid-execution (may have partially taken effect): {joined}. "
+                    "Do NOT blindly replay; inspect the fresh screenshot, focus, and task progress before deciding what remains."
+                )
+            if (not pre_front or pre_front.lower() == "freefall") and cur_front:
+                parts.append(f"Active app is now {cur_front}.")
+            parts.append("Keep already completed steps from Confirmed commands.")
+            self.feedback.append(" ".join(parts))
+
+            self._user_yield_active = False
+            self._user_yield_partial_cmds = []
+            self.interrupted.clear()
+            self._done_summary = None
+            self._last_mutating_cmd = None
+            self._turn_major_change = None
+            self._turn_major_skipped = False
+            self._focus_error = None
+            self._turn_actions = []
+            if s.current:
+                s.tasks.note("Resumed after user pause; re-observing screen.", s.current)
+                await s.publish_tasks()
+            await s.label("Thinking", detail="Resuming")
+            return None
 
     def refuses_long_type(self, cmd, timing, assessment) -> bool:
         """A Windows Drive `type` line over WINDOWS_DRIVE_TYPE_CHARS is refused
@@ -691,7 +918,7 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, *, targets=None):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
@@ -718,7 +945,17 @@ class SessionBrain(Brain):
                         newest = self.ring.newest() or frame
                         self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
                     t = self.clock.now()
-                    await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
+                    plan = None
+                    if targets is not None and i - 1 < len(targets):
+                        extra = [el for el in (targets[i - 1] or ()) if isinstance(el, dict)]
+                        if extra:
+                            plan = self._plan(cmd)
+                            merged = list(plan.get("targets") or ())
+                            for el in extra:
+                                if el not in merged:
+                                    merged.append(el)
+                            plan["targets"] = merged
+                    await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame, plan=plan)
                     last = self.timings[-1].extra
                     if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
                         break

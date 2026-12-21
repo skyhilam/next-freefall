@@ -24,13 +24,21 @@ private final class FakeMic: MicrophoneStreaming {
     func emit(_ data: Data = Data([0, 0])) { onChunk?(data) }
 }
 
+private final class FakeAudioInputs: AudioInputListing {
+    let devices: [AudioInputDevice]
+    init(_ devices: [AudioInputDevice] = [AudioInputDevice(id: 1, uid: "mock-watch-mic", name: "Mock Watch Mic")]) {
+        self.devices = devices
+    }
+    func inputDevices() -> [AudioInputDevice] { devices }
+}
+
 @MainActor
 private func watchState(_ mic: FakeMic) -> AppState {
     KeychainStore.service = "ai.freefall.listening-watch-tests"
     let suite = "ai.freefall.app.listening-watch-tests"
     let store = UserDefaults(suiteName: suite)!
     store.removePersistentDomain(forName: suite)
-    let s = AppState(store: store, mic: mic)
+    let s = AppState(store: store, microphones: FakeAudioInputs(), mic: mic)
     s.keyIsSaved = { _ in false }
     s.chatgptSignIn = .chatgpt
     s.agentAccounts = [.codex: .signedIn, .claude: .missing, .antigravity: .missing]
@@ -346,4 +354,59 @@ private func runOverlayErrorReset(_ state: AppState) {
     mic.emit(Data(repeating: 0, count: 1920))  // nor does the recovery
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
+}
+
+@MainActor @Test func stopListeningYieldsFocusWhenOwnAppIsFrontmost() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    var yielded = 0
+    state.isOwnAppFrontmost = { true }
+    state.yieldFocusBeforeSubmit = { yielded += 1; return true }
+
+    state.startListening()
+    #expect(state.listening)
+    state.stopListening()
+    #expect(!state.listening)
+    #expect(yielded == 1)
+
+    // When another app is already frontmost, do not call yieldFocusBeforeSubmit.
+    state.isOwnAppFrontmost = { false }
+    state.startListening()
+    state.stopListening()
+    #expect(yielded == 1)
+}
+
+@MainActor @Test func liveTranscriptUpdatesHeardAndRepliedAndClearsOnEnd() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    guard let session = state.session else { Issue.record("missing session"); return }
+    state.wire(session)
+    state.setLive(true)
+
+    let userTx = try! JSONDecoder().decode(LiveTranscript.self, from: Data(#"{"role":"user","text":"幫我撳回覆按鈕","final":true}"#.utf8))
+    let agentTx = try! JSONDecoder().decode(LiveTranscript.self, from: Data(#"{"role":"agent","text":"好，幫緊你。","final":false}"#.utf8))
+    session.events.liveTranscript(userTx)
+    session.events.liveTranscript(agentTx)
+    #expect(state.liveHeard == "幫我撳回覆按鈕")
+    #expect(state.liveReplied == "好，幫緊你。")
+
+    state.endLive(notify: false)
+    #expect(state.liveHeard == nil)
+    #expect(state.liveReplied == nil)
+}
+
+@MainActor @Test func setLiveProviderSwitchesAndRespectsDisclosure() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.liveProvider = "openai-realtime:gpt-realtime-2.1"
+    state.consent = Disclosure.Consent(accepted: Set(["OpenAI"]))
+    state.setLive(true)
+    #expect(state.live)
+
+    // Switching to Gemini Live while only OpenAI is accepted ends Live and asks disclosure.
+    state.setLiveProvider("gemini-live:gemini-live-1")
+    #expect(state.liveProvider == "gemini-live:gemini-live-1")
+    #expect(!state.live)
+    #expect(state.wantsLive)
+    #expect(state.needsDisclosure)
 }

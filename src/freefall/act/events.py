@@ -79,6 +79,10 @@ SCROLL_PX_PER_LINE = 40
 TYPE_CHUNK = 20  # CGEventKeyboardSetUnicodeString handles up to 20 UTF-16 units
 
 
+def _unside_key(k: str) -> str:
+    return k.removeprefix("right") if k.startswith("right") and k != "right" else k
+
+
 def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[OSEvent]:
     """Translate one command. Mutates `held` for hold/release."""
     a = cmd.args
@@ -96,6 +100,8 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
     if v in {"click", "double"}:
         x, y = mapping.to_global(a["x"], a["y"])
         button = a.get("button", "left")
+        if held.button == button:
+            raise ValueError(f"mouse {button} is already held; release mouse before {v}")
         count = 2 if v == "double" else a.get("count", 1)
         evs = [OSEvent("mouse_move", x, y, flags=f)]
         for n in range(1, count + 1):
@@ -104,6 +110,8 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         return evs
 
     if v == "drag":
+        if held.button == "left":
+            raise ValueError("mouse left is already held; release mouse before drag")
         x1, y1 = mapping.to_global(a["x1"], a["y1"])
         x2, y2 = mapping.to_global(a["x2"], a["y2"])
         evs = [OSEvent("mouse_move", x1, y1, flags=f), OSEvent("mouse_down", x1, y1, flags=f), OSEvent("sleep", ms=50)]
@@ -128,13 +136,50 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
 
     if v == "type":
         text = a["text"]
-        evs = []
-        for i in range(0, len(text), TYPE_CHUNK):
-            evs.append(OSEvent("unicode", text=text[i : i + TYPE_CHUNK], flags=f))
+        evs: list[OSEvent] = []
+        chunk = ""
+        units = 0
+
+        def _flush() -> None:
+            nonlocal chunk, units
+            if chunk:
+                evs.append(OSEvent("unicode", text=chunk, flags=f))
+                chunk = ""
+                units = 0
+
+        idx = 0
+        n = len(text)
+        while idx < n:
+            ch = text[idx]
+            if ch == "\r" or ch == "\n":
+                _flush()
+                if ch == "\r" and idx + 1 < n and text[idx + 1] == "\n":
+                    idx += 1
+                evs.append(OSEvent("key_down", keycode=KEY_CODES["return"], key="return", flags=f))
+                evs.append(OSEvent("key_up", keycode=KEY_CODES["return"], key="return", flags=f))
+                idx += 1
+                continue
+            if ch == "\t":
+                _flush()
+                evs.append(OSEvent("key_down", keycode=KEY_CODES["tab"], key="tab", flags=f))
+                evs.append(OSEvent("key_up", keycode=KEY_CODES["tab"], key="tab", flags=f))
+                idx += 1
+                continue
+            u = len(ch.encode("utf-16-le")) // 2
+            if units + u > TYPE_CHUNK:
+                _flush()
+            chunk += ch
+            units += u
+            idx += 1
+        _flush()
         return evs
 
     if v == "press":
         keys = a["keys"]
+        held_norm = {_unside_key(k) for k in held.keys}
+        overlap = [k for k in keys if _unside_key(k) in held_norm]
+        if overlap:
+            raise ValueError(f"key {', '.join(overlap)} is already held; release before press")
         mods = [k for k in keys if k in MODIFIERS]
         mains = [k for k in keys if k not in MODIFIERS] or []
         flags = f | flags_for(mods)

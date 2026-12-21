@@ -128,31 +128,42 @@ public struct InputArbiter: Sendable {
     public mutating func clearMoves() { moves.removeAll() }
 
     public mutating func observe(_ e: ObservedInput, agentBusy: Bool) -> Decision {
-        if e.isOurs { return .ignore }
+        observeEvent(e, agentBusy: agentBusy, trackActivity: false).decision
+    }
+
+    /// Observe one event and report both its takeover decision and whether it
+    /// counts as deliberate user activity (used while paused/yielding so minor
+    /// drift and key releases do not starve quiet detection).
+    public mutating func observeEvent(_ e: ObservedInput, agentBusy: Bool, trackActivity: Bool) -> (decision: Decision, activity: Bool) {
+        if e.isOurs { return (.ignore, false) }
         if e.kind == .flagsChanged, let f = e.flags {
             let unchanged = f == lastFlags
             lastFlags = f
-            if unchanged { return .ignore }
+            if unchanged { return (.ignore, false) }
         }
         if e.kind == .keyDown, e.keyCode == Keys.escapeKeyCode {
             lastUserInput = e.time
-            if killSwitch.onEscape(at: e.time) { return .killAll }
-            return agentBusy ? .interrupt : .ignore
+            if killSwitch.onEscape(at: e.time) { return (.killAll, true) }
+            return (agentBusy ? .interrupt : .ignore, true)
         }
         lastUserInput = e.time
-        guard agentBusy else { return .ignore }
+        if !agentBusy && !trackActivity { return (.ignore, false) }
         switch e.kind {
         case .keyDown, .mouseDown, .scroll, .mouseDrag, .flagsChanged:
-            return .interrupt
+            return (agentBusy ? .interrupt : .ignore, true)
         case .mouseMove:
             moves = moves.filter { e.time - $0.time <= moveWindow } + [(e.time, e.x, e.y)]
-            guard moves.count >= moveThreshold else { return .ignore }
-            guard minTravel > 0, let a = moves.first, let ax = a.x, let ay = a.y, let bx = e.x, let by = e.y else {
-                return .interrupt
+            guard moves.count >= moveThreshold else { return (.ignore, false) }
+            if minTravel > 0, let a = moves.first, let ax = a.x, let ay = a.y, let bx = e.x, let by = e.y {
+                guard hypot(bx - ax, by - ay) >= minTravel else { return (.ignore, false) }
             }
-            return hypot(bx - ax, by - ay) >= minTravel ? .interrupt : .ignore
+            if !agentBusy {
+                moves.removeAll()
+                return (.ignore, true)
+            }
+            return (.interrupt, true)
         case .keyUp, .mouseUp:
-            return .ignore
+            return (.ignore, false)
         }
     }
 
@@ -211,6 +222,29 @@ public struct FrameHistory: Sendable {
         public var seq: UInt32
         public var ts: Double
         public var changedRect: [Int]?
+        public var display: UInt32?
+        public var width: Int?
+        public var height: Int?
+        public var region: [Double]?
+        /// Local-only downsampled luma grid for target-area freshness checks (never sent on the wire).
+        public var grid: [UInt8]?
+        public var gridCols: Int
+        public var gridRows: Int
+
+        public init(seq: UInt32, ts: Double, changedRect: [Int]?, display: UInt32? = nil,
+                    width: Int? = nil, height: Int? = nil, region: [Double]? = nil,
+                    grid: [UInt8]? = nil, gridCols: Int = 0, gridRows: Int = 0) {
+            self.seq = seq
+            self.ts = ts
+            self.changedRect = changedRect
+            self.display = display
+            self.width = width
+            self.height = height
+            self.region = region
+            self.grid = grid
+            self.gridCols = gridCols
+            self.gridRows = gridRows
+        }
     }
 
     public var staleMs: Double
@@ -222,22 +256,64 @@ public struct FrameHistory: Sendable {
         self.capacity = capacity
     }
 
-    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?) {
-        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect))
+    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?, display: UInt32? = nil,
+                                size: (Int, Int)? = nil, region: [Double]? = nil,
+                                grid: [UInt8]? = nil, gridCols: Int = 0, gridRows: Int = 0) {
+        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect, display: display,
+                             width: size?.0, height: size?.1, region: region,
+                             grid: grid, gridCols: gridCols, gridRows: gridRows))
+        if entries.count > 16 { entries[entries.count - 17].grid = nil }
         if entries.count > capacity { entries.removeFirst(entries.count - capacity) }
     }
 
     public var latest: Entry? { entries.last }
 
-    /// True when the command written against `seq` should be dropped. `point`
-    /// is the command's target in frame pixels; when given, only changes that
-    /// touch a small box around it count.
+    /// True when the command written against `seq` should be dropped. Structural
+    /// changes (display, frame dimensions, or capture region) invalidate the
+    /// command immediately, even within `staleMs`. Otherwise, only changes past
+    /// `staleMs` that affect the local target area count. When local luma grids
+    /// are available for both the base and latest frames, compare cells inside a
+    /// small box around `point` directly so unrelated changes on opposite corners
+    /// (which bloat a single global bounding `changedRect`) do not cause false
+    /// `stale_target` rejections.
     public func isStale(seq: UInt32?, now: Double, point: (x: Int, y: Int)? = nil, radius: Int = 48) -> Bool {
         guard let seq, let base = entries.first(where: { $0.seq == seq }) else { return false }
+        if let latest = entries.last, latest.seq > seq,
+           (base.display != latest.display || base.width != latest.width
+               || base.height != latest.height || base.region != latest.region) {
+            return true
+        }
         guard (now - base.ts) * 1000 > staleMs else { return false }
         let later = entries.filter { $0.seq > seq }
         guard !later.isEmpty else { return false }
         guard let p = point else { return true }
+        if let latest = entries.last,
+           let g0 = base.grid, let g1 = latest.grid,
+           base.gridCols > 0, base.gridRows > 0,
+           base.gridCols == latest.gridCols, base.gridRows == latest.gridRows,
+           g0.count == g1.count, g0.count == base.gridCols * base.gridRows,
+           let fw = base.width, let fh = base.height, fw > 0, fh > 0 {
+            let cols = base.gridCols, rows = base.gridRows
+            let localRadius = min(radius, 18)
+            let c0 = max(0, Int(Double(p.x - localRadius) * Double(cols) / Double(fw)))
+            let c1 = min(cols - 1, Int(Double(p.x + localRadius) * Double(cols) / Double(fw)))
+            let r0 = max(0, Int(Double(p.y - localRadius) * Double(rows) / Double(fh)))
+            let r1 = min(rows - 1, Int(Double(p.y + localRadius) * Double(rows) / Double(fh)))
+            if c0 <= c1 && r0 <= r1 {
+                var total = 0
+                var changed = 0
+                for r in r0...r1 {
+                    let rowBase = r * cols
+                    for c in c0...c1 {
+                        total += 1
+                        if abs(Int(g1[rowBase + c]) - Int(g0[rowBase + c])) > 10 {
+                            changed += 1
+                        }
+                    }
+                }
+                return changed >= 2 && Double(changed) / Double(max(1, total)) >= 0.10
+            }
+        }
         for e in later {
             guard let r = e.changedRect else { return true }  // unknown region: assume it changed
             if r.isEmpty { continue }  // heartbeat: nothing changed since the previous frame

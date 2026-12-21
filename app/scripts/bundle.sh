@@ -28,7 +28,8 @@ cd "$(dirname "$0")/.."
 
 CONFIG="${FREEFALL_CONFIG:-release}"
 SIGN_ID="${FREEFALL_SIGN_ID:-}"
-OUT="build"
+OUT="${FREEFALL_OUT_DIR:-build}"
+[ -n "$OUT" ] || { echo "error: FREEFALL_OUT_DIR must not be empty" >&2; exit 2; }
 # A secure timestamp needs a certificate Apple's timestamp server accepts; a local one has none.
 TIMESTAMP="--timestamp"
 SIGN_KC=""

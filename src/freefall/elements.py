@@ -172,6 +172,8 @@ def parse_table(data: dict) -> ElementTable:
         if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
             continue  # not on the frame: the model cannot see it, so it does not get it
         el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": ew, "h": eh}
+        if subrole := _clean_text(e.get("subrole")):
+            el["subrole"] = subrole[:64]
         for k in TEXT_KEYS:
             v = _clean_text(e.get(k))
             if v:

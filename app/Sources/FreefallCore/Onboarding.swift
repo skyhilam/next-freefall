@@ -111,8 +111,9 @@ public struct OnboardingFlow: Equatable, Sendable {
     public var canGoBack: Bool { step != .agent && !finished }
 
     /// Skip is offered on the agent page (it lands on the disclosure) and on
-    /// Voice (it lands on the practice page). Never on a gate, and not on the
-    /// practice page, whose Done already finishes.
+    /// Voice (it finishes setup, skipping the optional practice page, when the
+    /// gates are satisfied). Never on a gate, and not on the practice page,
+    /// whose Done already finishes.
     public var canSkip: Bool { (step == .agent || step == .voice) && !finished }
 
     /// May the user leave this page forward?
@@ -190,16 +191,23 @@ public struct OnboardingFlow: Equatable, Sendable {
         return true
     }
 
-    /// Where Skip goes: the next gate, else the practice page. Never past a gate.
+    /// Where Skip goes: the next gate, else nil (finish setup directly,
+    /// skipping the optional practice page). Never past a gate.
     public func skipTarget(_ f: Facts) -> OnboardingStep? {
         guard canSkip else { return nil }
-        return OnboardingStep.allCases.first { $0 > step && $0.isGate } ?? .practice
+        return OnboardingStep.allCases.first { $0 > step && $0.isGate }
     }
 
     @discardableResult
     public mutating func skip(_ f: Facts) -> Bool {
-        guard let target = skipTarget(f), canEnter(target, f) else { return false }
-        go(target)
+        guard canSkip else { return false }
+        if let target = skipTarget(f) {
+            guard canEnter(target, f) else { return false }
+            go(target)
+            return true
+        }
+        guard canFinish(f) else { return false }
+        finished = true
         return true
     }
 

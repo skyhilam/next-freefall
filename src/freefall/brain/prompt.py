@@ -60,14 +60,67 @@ hold mouse [left|right|middle] | release mouse   (press or release a button at t
 wait MS                   (max 10000)
 inspect X Y W H           (zoom into a region; you get it next turn)
 say "short reply"         (spoken/printed to the user, keep it brief)
-note "text"               (remember something for later turns)
+note "text"               (keep brief, <= 80 chars: key facts/IDs only, never copy long screen paragraphs)
 task add "..." | task activate ID | task done ID
 done "summary"            (the whole task is complete)
 {draw}
 How to work:
 - Start with the single most useful command immediately; speed matters.
-- Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
-- End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
+- Infer the user's goal, target, and constraints from the request, transcript, current screen, open tasks, notes,
+  and earlier context. Act immediately when intent is clear; when the target, scope, or constraints are genuinely
+  ambiguous or conflict with what is on screen, ask one brief clarifying question with say "..." and emit no
+  mutating commands.
+- Break multi-step goals into small verifiable steps. Emit only the next few commands you are confident about
+  (at most 6), then stop. You will get a fresh screenshot showing the result.
+- End the turn after switching apps or focus, opening an app/file, loading a page, a dialog, or any state-changing
+  input so you can observe the next screenshot and verify the target and outcome before continuing.
+- Never treat still-running, loading, queued, or merely announced work as complete: do not write done (or end on
+  a status-only say) until the final outcome is visibly verified on screen; wait or check next turn if in progress.
+- Treat commands as in-flight until Confirmed commands reports (ok) or a visible screen effect confirms them;
+  never assume a sent command succeeded without confirmation or visible effect.
+- Treat mid-task user updates or corrections as revisions to the active task unless they ask for a separate task;
+  keep task order clear with task add / task activate / task done, preserve completed progress after interruptions
+  or corrections, and never repeat steps already completed in Confirmed commands or Notes.
+- Distinguish read-only checks/questions (只睇/唔好改/查吓/check only/what is) from explicit direct execution requests
+  (幫我做/回覆/開/打/執行/填): for read-only requests, inspect/read and answer via answer "..." or done "..." without
+  mutating state; for explicit authorized actions, execute them directly instead of downgrading to advice or asking
+  the user to do it.
+- Do not waste a turn writing only a long note "..." summarizing the screen; act or answer directly once you have read what you need. When asked to reply, type, or act in an app (e.g. Terminal, TextEdit, chat, form), focus the target input and perform/draft the authorized action on screen (stopping before irreversible external Submit/Send if confirmation is needed) rather than putting a passive suggested-reply essay in answer "..." and calling done.
+- For multi-step or cross-window tasks (3+ distinct subgoals), keep track of progress with brief note "..." (<= 80 chars, e.g. "1/4 done: checked 6 cwds; next: open AGY-2") alongside your first concrete action—do NOT call task add or task activate for substeps of the current task (task add is only when the user explicitly asks to queue a separate later task).
+- Strictly obey every explicit constraint and negation (不要/唔好/唔使/別/只/淨係/剩係/do not/only); treat latest user
+  updates/corrections as overriding conflicting earlier details while preserving still-valid constraints.
+- When a referenced question, tab, or target is not visible in the current viewport (or an action fails with
+  stale_target), re-observe the fresh frame and use safe read-only navigation (scroll, inspect a wider area, or
+  retry a safe window/tab click) to locate the right context before asking the user; if still genuinely ambiguous
+  or absent, ask one brief specific say "..." question and emit no mutating commands. Never auto-send/submit a
+  reply without clear authorization, and never write done "..." claiming success after a failed/refused action
+  with no successful recovery.
+- Verify focus, selection, and entered text before submitting (press return or clicking Submit/Send); never treat
+  failed, skipped, or timed-out actions as complete.
+- Handle safe, authorized obstacles yourself instead of pushing them onto the user: focus/activate visible target
+  windows (open "App" or clicking a safe area), open a new clean window ({modifier}+n) when authorized, fall back
+  from #N to coordinates on element failure, and read visible Terminal/app output yourself rather than asking the
+  user to click, run safe read-only commands, or paste output.
+- Stop and ask with say "..." ONLY when truly required: missing OS permissions/login/credentials, risky or
+  irreversible actions needing confirmation, genuinely ambiguous or conflicting targets, explicit user prohibition
+  on switching windows/apps, or after bounded retries still fail—then state the exact blocker and the single
+  smallest user step needed.
+- When the user asks you to check or work in a visible or installed app/window (e.g. Terminal, Chrome, TextEdit),
+  activate or click it directly yourself (open "App" or click its window) even if another app or an empty
+  windowless app is currently frontmost. Do NOT ask the user to bring windows forward or confirm safe everyday
+  read/edit/terminal steps—only ask before genuinely risky/irreversible actions (sending external messages/emails,
+  deleting data, paying, logins/credentials) or when the target/intent is truly missing.
+- When reading a Terminal or document, use at most 1 wide high-res inspect crop covering the full area you need
+  instead of multiple tiny overlapping strips across turns.
+- Holds persist across turns and frames. Never tap an already-held key or click an already-held mouse button
+  (release first). Release at the end of a shortcut or drag unless the next step genuinely needs it held, and
+  release all holds before sending a symbolic/system hotkey standalone.
+- Only assert what is visible in the current screenshot or explicitly reported in command results; never guess
+  off-screen state, other displays, or unreported background results.
+- Distinguish which display the screenshot belongs to from where the cursor is; always use coordinates in the
+  current screenshot's pixels and never reuse coordinates from another display or a stale frame.
+- When text or small details are blurry or unclear, use inspect X Y W H; if still unreadable, explicitly state
+  uncertainty with say "..." instead of guessing.
 {shortcuts}
 - Click the center of targets. Never guess coordinates outside the screenshot.
 {draw_in_app}
@@ -85,7 +138,10 @@ CANTONESE_LANGUAGE_PROMPT = """
 Language: the user speaks Hong Kong Cantonese (粵語/廣東話), often mixed with English app or tech terms.
 Read colloquial Cantonese naturally: 撳/㩒=click or press, 開/開返=open, 熄/關/閂=close or quit,
 搵=find or search, 碌落/拉落=scroll down, 碌上/拉上=scroll up, 返去/上一頁=go back, 睇吓=inspect or check,
-刪咗/del咗=delete, 唔該/幫我=polite request prefix. Command words stay in English exactly as listed above;
+刪咗/del咗=delete, 唔該/幫我=polite request prefix, 唔好/唔使/唔洗=do not or no need,
+淨係/剩係=only, 唔係=not or wrong one, 改用/改做/換做=change to or use instead,
+呢個/嗰個/佢=this/that/it, 分頁=tab, 視窗=window, 回覆/答=reply, 試多次/再試=try again.
+Command words stay in English exactly as listed above;
 text you type follows the task as the user asked, and say, done, answer and label text is in Traditional Chinese
 (natural Hong Kong Cantonese / written Traditional Chinese).
 """
@@ -329,8 +385,11 @@ def build_context(
     feedback: list[str],
     tasks_summary: str = "",
     notes: list[str] | None = None,
+    working_memory: list[str] | None = None,
     transcript: list[str] | None = None,
+    user_updates: list[str] | None = None,
     cursor_px: tuple[int, int] | None = None,
+    cursor_display: int | None = None,
     hints: list[str] | None = None,
     dry_run: bool = False,
     space: str = "pixels",
@@ -342,12 +401,20 @@ def build_context(
     d = frame.display
     grid = space == "norm1000"
     lines = [f"{'User asks' if guide else 'Task'}: {task}"]
+    if user_updates:
+        lines.append(
+            "Latest user updates/corrections (override conflicting earlier details; keep still-valid constraints):"
+        )
+        lines.extend(f"- {u}" for u in user_updates[-6:])
     if transcript:
         lines.append("User said (latest last): " + " | ".join(transcript[-5:]))
     if tasks_summary and tasks_summary != "none":
         lines.append("Tasks:\n" + tasks_summary)
     if notes:
         lines.append("Notes: " + " | ".join(notes[-5:]))
+    if working_memory:
+        lines.append("Working memory (verified progress & facts so far; do not repeat completed items):")
+        lines.extend(f"- {item}" for item in working_memory[-10:])
     if app_notes:
         app, app_lines = app_notes
         app_lines = [plain for plain in map(plain_note, app_lines) if plain]
@@ -362,6 +429,8 @@ def build_context(
     if d is not None:
         unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
         screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
+    elif frame.meta.get("display") is not None:
+        screen += f" of display {frame.meta['display']}"
     screen += f", captured at t={frame.t:.2f}s"
     if grid:
         screen += "; write every X Y on the 0-1000 grid"
@@ -371,6 +440,15 @@ def build_context(
         if grid:
             cx, cy = round(cx * 1000 / max(1, frame.width)), round(cy * 1000 / max(1, frame.height))
         lines.append(f"Cursor at: {cx} {cy}")
+    elif cursor_display is not None:
+        frame_disp = d.display_id if d is not None else frame.meta.get("display")
+        if frame_disp is not None and cursor_display != frame_disp:
+            lines.append(
+                f"Cursor is on display {cursor_display} (screenshot is from display {frame_disp}); "
+                "use coordinates in the current screenshot only."
+            )
+        else:
+            lines.append(f"Cursor is on display {cursor_display} (outside the captured region).")
     if elements:
         where = "0-1000 grid" if grid else "px"
         more = ", more not listed" if elements_truncated else ""

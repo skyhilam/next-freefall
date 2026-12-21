@@ -158,4 +158,84 @@ import Testing
         h.record(seq: 4, ts: 2.5, changedRect: nil)  // unknown region still counts
         #expect(h.isStale(seq: 1, now: 3.0, point: (100, 100)))
     }
+
+    @Test func localGridIgnoresOppositeCornerChangesButCatchesTargetAndStructuralChanges() {
+        let cols = 32, rows = 24
+        var g0 = [UInt8](repeating: 240, count: cols * rows)
+        var gOpposite = g0
+        // Simulate top-right Popover close + bottom-left blinking cursor creating a full-screen changedRect.
+        gOpposite[0 * cols + (cols - 1)] = 40
+        gOpposite[(rows - 1) * cols + 0] = 40
+
+        var h = FrameHistory(staleMs: 1500)
+        h.record(seq: 1, ts: 0.0, changedRect: nil, display: 1, size: (1280, 960),
+                 grid: g0, gridCols: cols, gridRows: rows)
+        h.record(seq: 2, ts: 0.5, changedRect: [0, 0, 1280, 960], display: 1, size: (1280, 960),
+                 grid: gOpposite, gridCols: cols, gridRows: rows)
+        #expect(!h.isStale(seq: 1, now: 2.0, point: (600, 400)))
+
+        // Genuine local UI change around (600, 400) past staleMs -> stale.
+        var gLocal = gOpposite
+        for r in 9...11 {
+            for c in 14...16 {
+                gLocal[r * cols + c] = 20
+            }
+        }
+        h.record(seq: 3, ts: 0.8, changedRect: [520, 320, 160, 160], display: 1, size: (1280, 960),
+                 grid: gLocal, gridCols: cols, gridRows: rows)
+        #expect(h.isStale(seq: 1, now: 2.0, point: (600, 400)))
+
+        // Structural display/size change -> immediately stale even inside staleMs.
+        h.record(seq: 4, ts: 0.9, changedRect: [], display: 2, size: (1280, 960),
+                 grid: g0, gridCols: cols, gridRows: rows)
+        #expect(h.isStale(seq: 1, now: 1.0, point: (600, 400)))
+    }
+
+    @Test func observeEventTracksOnlyDeliberateActivityWhileYielding() {
+        let shift: UInt64 = 0x20000
+        var a = InputArbiter(tolerance: .assistive)
+        // Self-tagged, keyUp, mouseUp, unchanged flagsChanged, and sub-48pt drift are not activity.
+        #expect(a.observeEvent(ObservedInput(kind: .keyDown, keyCode: 0, userData: Freefall.eventTag, time: 1.0),
+                               agentBusy: false, trackActivity: true) == (.ignore, false))
+        #expect(a.observeEvent(ObservedInput(kind: .keyUp, keyCode: 0, time: 1.1),
+                               agentBusy: false, trackActivity: true) == (.ignore, false))
+        #expect(a.observeEvent(ObservedInput(kind: .mouseUp, time: 1.2),
+                               agentBusy: false, trackActivity: true) == (.ignore, false))
+        #expect(a.observeEvent(ObservedInput(kind: .flagsChanged, time: 1.3, flags: 0),
+                               agentBusy: false, trackActivity: true) == (.ignore, false))
+        for i in 0..<5 {
+            let r = a.observeEvent(ObservedInput(kind: .mouseMove, time: 1.4 + Double(i) * 0.03,
+                                                 x: 100 + Double(i) * 6, y: 100),
+                                   agentBusy: false, trackActivity: true)
+            #expect(r == (.ignore, false))
+        }
+
+        // Deliberate key, click, scroll, drag, changed modifier, and >=48pt move count as activity.
+        #expect(a.observeEvent(ObservedInput(kind: .keyDown, keyCode: 0, time: 2.0),
+                               agentBusy: false, trackActivity: true) == (.ignore, true))
+        #expect(a.observeEvent(ObservedInput(kind: .mouseDown, time: 2.1),
+                               agentBusy: false, trackActivity: true) == (.ignore, true))
+        #expect(a.observeEvent(ObservedInput(kind: .scroll, time: 2.2),
+                               agentBusy: false, trackActivity: true) == (.ignore, true))
+        #expect(a.observeEvent(ObservedInput(kind: .mouseDrag, time: 2.3),
+                               agentBusy: false, trackActivity: true) == (.ignore, true))
+        #expect(a.observeEvent(ObservedInput(kind: .flagsChanged, time: 2.4, flags: shift),
+                               agentBusy: false, trackActivity: true) == (.ignore, true))
+        var moveSeen = false
+        for i in 0..<4 {
+            let r = a.observeEvent(ObservedInput(kind: .mouseMove, time: 3.0 + Double(i) * 0.05,
+                                                 x: 100 + Double(i) * 20, y: 100),
+                                   agentBusy: false, trackActivity: true)
+            #expect(r.decision == .ignore)
+            if r.activity { moveSeen = true }
+        }
+        #expect(moveSeen)
+
+        // Double-Esc still kills everything immediately while observing activity.
+        let esc = Keys.escapeKeyCode
+        #expect(a.observeEvent(ObservedInput(kind: .keyDown, keyCode: esc, time: 4.0),
+                               agentBusy: false, trackActivity: true) == (.ignore, true))
+        #expect(a.observeEvent(ObservedInput(kind: .keyDown, keyCode: esc, time: 4.2),
+                               agentBusy: false, trackActivity: true) == (.killAll, true))
+    }
 }

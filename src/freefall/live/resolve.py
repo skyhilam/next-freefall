@@ -102,11 +102,108 @@ INTERACTIVE = (
 )
 
 
+_CJK_RUN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
+# Order longest-first so compound role names strip cleanly before shorter stems.
+CJK_ROLE_WORDS: tuple[tuple[str, set[str]], ...] = (
+    ("搜尋框", TEXT_ROLES),
+    ("搜尋欄", TEXT_ROLES),
+    ("輸入框", TEXT_ROLES),
+    ("文本框", TEXT_ROLES),
+    ("標籤頁", {"AXTab", "AXRadioButton"}),
+    ("勾選框", {"AXCheckBox"}),
+    ("複選框", {"AXCheckBox"}),
+    ("按鈕", BUTTON_ROLES),
+    ("欄位", TEXT_ROLES),
+    ("分頁", {"AXTab", "AXRadioButton"}),
+    ("標籤", {"AXTab", "AXRadioButton"}),
+    ("選單", {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"}),
+    ("菜單", {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"}),
+    ("連結", {"AXLink"}),
+    ("鏈接", {"AXLink"}),
+    ("掣", BUTTON_ROLES),
+    ("框", TEXT_ROLES),
+)
+CJK_STOP = (
+    "唔好意思",
+    "唔該",
+    "幫我",
+    "麻煩",
+    "點擊",
+    "呢個",
+    "嗰個",
+    "一下",
+    "請",
+    "撳",
+    "㩒",
+    "點",
+    "個",
+)
+_WINDOW_CONTROL_SUBROLES = frozenset(
+    {"AXCloseButton", "AXMinimizeButton", "AXFullScreenButton", "AXZoomButton"}
+)
+_WINDOW_CONTROL_TEXT = re.compile(
+    r"(?:close\s+(?:button|window|tab)|minimize\s+button|full\s*screen\s+button|zoom\s+button|"
+    r"close_button|closebutton|close-button|close-window|close-tab|"
+    r"\bquit\b|force\s+quit|關閉按鈕|關閉視窗|關閉窗口|關閉分頁|最小化|全螢幕|強制結束|結束程式|退出)",
+    re.I,
+)
+_EXPLICIT_WINDOW_CONTROL = re.compile(
+    r"(?:\b(?:close|quit|minimize|minimise|zoom|fullscreen|exit)\b|full\s+screen|"
+    r"關閉|關咗|關掉|關窗|熄咗|熄掉|熄|閂埋|閂咗|閂|結束|退出|縮小|最小化|全螢幕|[×✕])",
+    re.I,
+)
+
+
+def _is_window_control(c: dict) -> bool:
+    if c.get("subrole") in _WINDOW_CONTROL_SUBROLES:
+        return True
+    if c.get("dialog"):
+        return False
+    for key in ("title", "label", "id", "help"):
+        val = c.get(key)
+        if isinstance(val, str) and val.strip() and _WINDOW_CONTROL_TEXT.search(val):
+            return True
+    return False
+
+
+def _explicitly_names_window_control(target: str) -> bool:
+    return bool(_EXPLICIT_WINDOW_CONTROL.search(target or ""))
+
+
+def _cjk_tokens(text: str) -> list[str]:
+    out: list[str] = []
+    for run in _CJK_RUN.findall(text):
+        if len(run) <= 2:
+            out.append(run)
+        else:
+            out.append(run)
+            for i in range(len(run) - 1):
+                out.append(run[i : i + 2])
+    return out
+
+
 def words(text: str) -> list[str]:
     out = []
     for w in re.findall(r"[a-z0-9]+", text.lower()):
         out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    out.extend(_cjk_tokens(text))
     return out
+
+
+def _extract_cjk_roles(target: str) -> tuple[str, set[str]]:
+    roles: set[str] = set()
+    cleaned = target
+    for phrase, rset in CJK_ROLE_WORDS:
+        if phrase in cleaned:
+            roles |= rset
+            cleaned = cleaned.replace(phrase, " ")
+    # Cantonese trailing "制" (e.g. "回覆制", "確定制"), without stripping inside words like "控制面板".
+    if re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaffA-Za-z0-9]\s*制(?:\s|$)", cleaned) or cleaned.strip() == "制":
+        roles |= BUTTON_ROLES
+        cleaned = re.sub(r"制(?=\s|$)", " ", cleaned)
+    for stop in CJK_STOP:
+        cleaned = cleaned.replace(stop, " ")
+    return cleaned, roles
 
 
 @dataclass
@@ -118,13 +215,17 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
+    element: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
 
 
 def candidate_text(c: dict) -> str:
-    return " ".join(str(c.get(k) or "") for k in ("title", "label", "placeholder", "id", "value"))
+    base = " ".join(str(c.get(k) or "") for k in ("title", "label", "placeholder", "id", "value"))
+    if c.get("subrole") == "AXCloseButton":
+        base = f"{base} close 關閉"
+    return base
 
 
 def describe(c: dict) -> str:
@@ -133,13 +234,19 @@ def describe(c: dict) -> str:
 
 
 def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
-    cw = set(words(candidate_text(c)))
+    raw = candidate_text(c)
+    raw_low = raw.lower()
+    cw = set(words(raw))
     if not target_words:
         s = 0.6 if roles else 0.0
     else:
-        hit = sum(
-            1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2)
-        )
+        hit = 0
+        for w in target_words:
+            if _CJK_RUN.fullmatch(w):
+                if w in cw or w in raw_low:
+                    hit += 1
+            elif w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2):
+                hit += 1
         s = hit / len(target_words)
     role = c.get("role", "")
     if roles:
@@ -155,14 +262,24 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
 
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
-    toks = words(target)
+    cleaned_target, cjk_roles = _extract_cjk_roles(target)
+    toks = words(cleaned_target)
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
-    roles: set[str] | None = None
+    roles: set[str] | None = set(cjk_roles) if cjk_roles else None
     for t in toks:
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
-    scored = [(score_candidate(content, roles, c), c) for c in candidates]
+    allow_window_controls = _explicitly_names_window_control(target)
+    pool = candidates if allow_window_controls else [c for c in candidates if not _is_window_control(c)]
+    if not content and ordinal is None:
+        if not roles:
+            return None
+        role_matches = [c for c in pool if c.get("role", "") in roles and c.get("w", 1) > 0 and c.get("h", 1) > 0]
+        if len(role_matches) > 1:
+            # Ambiguous role-only target (e.g. bare "button"): never blindly click top-left window controls.
+            return None
+    scored = [(score_candidate(content, roles, c), c) for c in pool]
     scored = [(s, c) for s, c in scored if s > 0]
     if not scored:
         return None
@@ -284,12 +401,15 @@ class Resolver:
             (time.perf_counter() - t0) * 1000,
             score,
             c.get("role", ""),
+            element=dict(c),
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
         from ..decide.base import Question
 
-        usable = [c for c in cands if c.get("w", 0) > 0 and c.get("h", 0) > 0][: self.max_choices]
+        allow_window_controls = _explicitly_names_window_control(target)
+        pool = cands if allow_window_controls else [c for c in cands if not _is_window_control(c)]
+        usable = [c for c in pool if c.get("w", 0) > 0 and c.get("h", 0) > 0][: self.max_choices]
         if not usable:
             return None
         # Reading order, numbered, so "second" and "below X" are answerable.

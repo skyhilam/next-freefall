@@ -2,8 +2,14 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// Menu-bar popover: ask, pick a mode, watch the steps. Width 360.
+/// Menu-bar popover: ask, pick a mode, watch the steps. Width 430.
 struct PopoverView: View {
+    static let popoverWidth: CGFloat = 430
+    static let inputPlaceholder = "Control computer…"
+    static func canSubmit(_ draft: String) -> Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     @ObservedObject var state: AppState
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
@@ -25,47 +31,68 @@ struct PopoverView: View {
     }
 
     var body: some View {
+        let scripted = BrainLaunch.provider(named: state.provider).scripted
         VStack(spacing: 0) {
             header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
             if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
-            }
-            if state.status == .connected {
-                sending.padding(.horizontal, 14).padding(.bottom, 10)
             }
             if state.status == .connected && state.label == .paused {
                 pausedNotice.padding(.horizontal, 14).padding(.bottom, 10)
             }
             if let offer = state.modelOffer {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
+            } else if scripted {
+                demoNotice.padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
-            talkHint.padding(.horizontal, 14).padding(.top, 6)
+            quickBar.padding(.horizontal, 14).padding(.top, 8).padding(.bottom, state.live ? 4 : 10)
+            if state.live {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(state.liveDetail ?? "Listening and watching")
+                        .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+                    if let heard = state.liveHeard, !heard.isEmpty {
+                        Text("Heard: \(heard)")
+                            .font(T.caption).foregroundStyle(P.ink).lineLimit(2)
+                    }
+                    if let replied = state.liveReplied, !replied.isEmpty {
+                        Text("Live: \(replied)")
+                            .font(T.caption).foregroundStyle(P.ink2).lineLimit(2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14).padding(.bottom, 10)
+            }
             if let note = state.talkMovedNote ?? state.shortcutNote {
-                shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
+                shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.bottom, 8)
             }
             if let note = state.updateNote {
-                updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
+                updateNotice(note).padding(.horizontal, 14).padding(.bottom, 8)
             }
-            mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
             if maximumHeight != nil {
                 // Its natural height until the screen runs out; then only the
                 // answer, the steps and Recent scroll, and the controls stay.
                 ScrollView {
                     activity.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { activityHeight = $0 }
                 }
-                .frame(idealHeight: activityHeight, maxHeight: activityHeight)
+                .frame(idealHeight: activityHeight > 0 ? activityHeight : nil,
+                       maxHeight: activityHeight > 0 ? activityHeight : nil)
                 .scrollBounceBehavior(.basedOnSize)
             } else {
                 activity
             }
+            if state.status == .connected {
+                Divider().overlay(P.hairline)
+                sending.padding(.horizontal, 14).padding(.vertical, 7)
+            }
             Divider().overlay(P.hairline)
             footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
-        .frame(width: 360)
+        .frame(width: Self.popoverWidth)
         .frame(maxHeight: maximumHeight)
         .fixedSize(horizontal: false, vertical: true)
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
+        .onAppear { state.refreshMicrophoneAvailability() }
     }
 
     private var activity: some View {
@@ -78,8 +105,19 @@ struct PopoverView: View {
                 Divider().overlay(P.hairline)
                 now(t).padding(14)
             }
-            Divider().overlay(P.hairline)
-            recent.padding(14)
+            if !state.recent.isEmpty {
+                Divider().overlay(P.hairline)
+                recent.padding(14)
+            }
+            if state.answer == nil && state.current == nil && state.recent.isEmpty {
+                Divider().overlay(P.hairline)
+                Text(state.hasMicrophoneInput
+                     ? "Type or hold \(state.companion.talk.display). Move mouse or Esc twice to stop."
+                     : "Type a command and press Return. Move mouse or Esc twice to stop.")
+                    .font(T.caption).foregroundStyle(P.ink3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+            }
         }
     }
 
@@ -90,6 +128,9 @@ struct PopoverView: View {
         case .unreachable: return ("Not reachable", P.cutaway)
         case .connected:
             let s = state.menuBarActivity.displayLabel
+            if s == .waiting, let detail = state.labelDetail, !detail.isEmpty {
+                return (detail, s.dot)
+            }
             return s == .idle ? ("Ready", P.landed) : (s.word, s.dot)
         }
     }
@@ -122,9 +163,17 @@ struct PopoverView: View {
             }
             .accessibilityElement(children: .combine)
             HStack(spacing: 10) {
-                Button(offer.title) { if !state.acceptModelOffer() { openSettings() } }.buttonStyle(PrimaryButton())
+                Button(offer.title) {
+                    if !state.acceptModelOffer() {
+                        state.selectSettingsPane(.models)
+                        openSettings()
+                    }
+                }.buttonStyle(PrimaryButton())
                 if offer.provider != nil {
-                    Button("Other models") { openSettings() }.buttonStyle(LinkButton())
+                    Button("Other models") {
+                        state.selectSettingsPane(.models)
+                        openSettings()
+                    }.buttonStyle(LinkButton())
                 }
             }
         }
@@ -139,17 +188,32 @@ struct PopoverView: View {
     var sending: some View {
         HStack(spacing: 6) {
             Circle().fill(P.canopy).frame(width: 6, height: 6)
-            Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
+            Text(state.sendingText).font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .help(state.sendingText)
+        .accessibilityElement(children: .combine)
+    }
+
+    var demoNotice: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "eye").font(.system(size: 10, weight: .semibold)).foregroundStyle(P.ink2)
+            Text("Demo (Dry-run): plans and clicks nothing.")
+                .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
     }
 
     var pausedNotice: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Image(systemName: "pause.circle.fill").font(.system(size: 11)).foregroundStyle(P.hold)
-            Text("Paused after last stop. Send a task or resume.")
-                .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "pause.circle.fill").font(.system(size: 11)).foregroundStyle(P.hold).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(state.pausedHandoffSummary)
+                    .font(T.callout).foregroundStyle(P.ink).fixedSize(horizontal: false, vertical: true)
+                Text("Type a follow-up, a new command, or click Resume.")
+                    .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            }
             Spacer(minLength: 0)
             Button("Resume") { state.resumeFromPause() }.buttonStyle(LinkButton())
         }
@@ -170,54 +234,97 @@ struct PopoverView: View {
                 Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
+            .help("Settings")
             .accessibilityLabel("Settings")
         }
     }
 
     var askField: some View {
-        HStack(spacing: 8) {
-            Button { state.listening ? state.stopListening() : state.startListening() } label: {
-                ZStack {
-                    Circle().fill(state.listening ? P.canopy : Color.clear)
-                    Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
-                    Image(systemName: "mic.fill").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(state.listening ? .white : P.canopy)
+        let isMultiline = state.draft.contains("\n") || state.draft.count > 120
+        let lineCount = max(1, state.draft.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: isMultiline ? .top : .center, spacing: 8) {
+                Button { state.listening ? state.stopListening() : state.startListening() } label: {
+                    ZStack {
+                        Circle().fill(state.hasMicrophoneInput && state.listening ? P.canopy : Color.clear)
+                        Circle().stroke(state.hasMicrophoneInput ? (state.listening ? Color.clear : P.canopy) : P.hairlineStrong, lineWidth: 1.2)
+                        Image(systemName: state.hasMicrophoneInput ? "mic.fill" : "mic.slash")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(state.hasMicrophoneInput ? (state.listening ? .white : P.canopy) : P.ink3)
+                    }
+                    .frame(width: 28, height: 28)
                 }
-                .frame(width: 28, height: 28)
+                .buttonStyle(.plain)
+                .accessibilityLabel(state.hasMicrophoneInput ? (state.listening ? "Stop listening" : "Talk") : "Microphone unavailable")
+                .help(state.hasMicrophoneInput ? "Talk: hold \(state.companion.talk.display)" : "No microphone connected — type your instruction instead")
+                TextField(Self.inputPlaceholder, text: $state.draft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(T.body)
+                    .foregroundStyle(P.ink)
+                    .lineLimit(1...5)
+                    .focused($askFocused)
+                    .onSubmit { state.ask(state.draft) }
+                if Self.canSubmit(state.draft) {
+                    Button { state.ask(state.draft) } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(P.canopy)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Send")
+                    .help("Send instruction (Return)")
+                    .padding(.top, isMultiline ? 5 : 0)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(state.companion.talk.display)")
-            TextField("Ask Freefall to do something", text: $state.draft)
-                .textFieldStyle(.plain)
-                .font(T.body)
-                .foregroundStyle(P.ink)
-                .focused($askFocused)
-                .onSubmit { state.ask(state.draft) }
+            .padding(.leading, 6)
+            .padding(.trailing, 8)
+            .padding(.vertical, 6)
+            .frame(minHeight: 40)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
+            if isMultiline {
+                Text("Multiline draft · \(lineCount) \(lineCount == 1 ? "line" : "lines") · \(state.draft.count) chars")
+                    .font(T.caption).foregroundStyle(P.ink3)
+                    .padding(.leading, 4)
+            }
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 8)
-        .frame(height: 40)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
     }
 
-    /// The talk shortcut, in words, right under the field (users asked for a
-    /// shortcut that already existed), plus the instant commands.
-    var talkHint: some View {
-        HStack(spacing: 6) {
-            Text("Hold").font(T.caption).foregroundStyle(P.ink2)
-            Keycap(text: state.companion.talk.display)
-            Text("to talk from any app").font(T.caption).foregroundStyle(P.ink2)
-            Spacer(minLength: 4)
-            Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
-                .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))
+    /// Single compact row under the command box: talk shortcut and Live toggle, or honest missing-mic hint.
+    var quickBar: some View {
+        Group {
+            if state.hasMicrophoneInput {
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Text("Hold").font(T.caption).foregroundStyle(P.ink2)
+                        Keycap(text: state.companion.talk.display)
+                        Text("to talk").font(T.caption).foregroundStyle(P.ink2)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Talk shortcut: hold \(state.companion.talk.words), from any app")
+                    Spacer(minLength: 8)
+                    HStack(spacing: 6) {
+                        Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
+                        Text("Live").font(T.caption).foregroundStyle(P.ink2)
+                        Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
+                            .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                            .accessibilityLabel("Live mode")
+                            .help("Talk while it watches and acts")
+                    }
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: "mic.slash").font(.system(size: 10)).foregroundStyle(P.ink3)
+                    Text("No microphone detected — type instructions above")
+                        .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .accessibilityElement(children: .combine)
+            }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Talk shortcut: hold \(state.companion.talk.words), from any app")
     }
 
-    /// Under the talk hint: the shortcut was changed for this Mac, or the
+    /// Under the quick bar: the shortcut was changed for this Mac, or the
     /// chosen one is held by macOS or another app (also in Settings > Shortcuts).
     func shortcutNotice(_ note: String, dismissable: Bool) -> some View {
         HStack(alignment: .top, spacing: 6) {
@@ -227,7 +334,10 @@ struct PopoverView: View {
             if dismissable {
                 Button("OK") { state.talkMovedNote = nil }.buttonStyle(LinkButton())
             } else {
-                Button("Change") { openSettings() }.buttonStyle(LinkButton())
+                Button("Change") {
+                    state.selectSettingsPane(.shortcuts)
+                    openSettings()
+                }.buttonStyle(LinkButton())
             }
         }
     }
@@ -244,49 +354,25 @@ struct PopoverView: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// Live: always-on voice + screen session (README: Live mode).
-    var liveToggle: some View {
-        HStack(spacing: 8) {
-            Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
-                    .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
-            }
-            Spacer()
-            Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
-                .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                .accessibilityLabel("Live mode")
-        }
-    }
-
-    var mode: some View {
-        let scripted = BrainLaunch.provider(named: state.provider).scripted
-        return VStack(alignment: .leading, spacing: 5) {
-            liveToggle.padding(.bottom, 3)
+    /// The latest answer in words: formatted, scrollable when long, with actions pinned.
+    func answerCard(_ text: String) -> some View {
+        let accent = state.answerIsProblem ? P.cutaway : P.canopy
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text(scripted ? "Demo (Dry-run)" : "Drive").font(T.label).foregroundStyle(P.ink)
+                Circle().fill(accent).frame(width: 6.5, height: 6.5)
+                Text(state.answerIsProblem ? "NEEDS ATTENTION" : "ANSWER")
+                    .font(T.caption).tracking(0.6).foregroundStyle(P.ink2)
                 Spacer()
-                if !scripted {
-                    Text("Move mouse or Esc twice to stop").font(T.caption).foregroundStyle(P.ink3)
+                Button("Dismiss") { state.answer = nil }.buttonStyle(LinkButton())
+            }
+            ViewThatFits(in: .vertical) {
+                FormattedAnswerView(text: text, accent: accent, compact: true)
+                ScrollView(.vertical) {
+                    FormattedAnswerView(text: text, accent: accent, compact: true)
+                        .padding(.trailing, 4)
                 }
             }
-            Text(scripted
-                 ? "The Demo model always runs as a dry run: it plans and clicks nothing."
-                 : InputMode.drive.note)
-                .font(T.callout).foregroundStyle(P.ink2)
-        }
-    }
-
-    /// The latest answer in words: copy it, or type it into the field you were in.
-    func answerCard(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(text: state.answerIsProblem ? "What happened" : "Answer",
-                          trailing: AnyView(Button("Dismiss") { state.answer = nil }.buttonStyle(LinkButton())))
-            Text(text).font(T.body).foregroundStyle(P.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxHeight: 260)
             HStack(spacing: 8) {
                 Button("Copy") { state.copyAnswer() }.buttonStyle(SecondaryButton())
                 if !state.answerIsProblem {  // an error is for reading, never for typing into an app
@@ -309,9 +395,12 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 8) {
                 SectionHeader(text: "Now")
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1).textSelection(.enabled)
-                        Spacer()
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(t.displayTitle).font(T.headline).foregroundStyle(P.ink)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 4)
                         Text(elapsed(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
                         Button { state.stop() } label: {
                             HStack(spacing: 4) {
@@ -325,7 +414,31 @@ struct PopoverView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Stop task")
                     }
-                    .padding(.bottom, 8)
+                    .padding(.bottom, 6)
+                    HStack(spacing: 6) {
+                        Circle().fill(statusText.1).frame(width: 6, height: 6)
+                        Text(statusText.0).font(T.caption).foregroundStyle(P.ink)
+                        if t.completedStepCount > 0 {
+                            Text("· \(t.completedStepCount) \(t.completedStepCount == 1 ? "step" : "steps") done")
+                                .font(T.caption).foregroundStyle(P.ink2)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.bottom, t.latestNote != nil ? 4 : 6)
+                    if let note = t.latestNote {
+                        Text(note)
+                            .font(T.callout).foregroundStyle(P.ink2)
+                            .lineSpacing(2)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .padding(.bottom, 6)
+                    }
+                    if !BrainLaunch.provider(named: state.provider).scripted {
+                        Text("Move mouse or Esc twice to stop")
+                            .font(T.caption).foregroundStyle(P.ink3)
+                            .padding(.bottom, 6)
+                    }
                     PendingConfirmRow(model: state.overlay.model)
                     ZStack(alignment: .topLeading) {
                         Rectangle().fill(P.hairlineStrong).frame(width: 1).padding(.leading, 7.5).padding(.vertical, 8)
@@ -345,42 +458,64 @@ struct PopoverView: View {
     }
 
     func stepRow(_ s: Step, time: Double) -> some View {
-        HStack(spacing: 8) {
-            StepGlyph(status: s.status, time: time).background(Circle().fill(P.surfaceSunken))
+        HStack(alignment: .top, spacing: 8) {
+            StepGlyph(status: s.status, time: time).background(Circle().fill(P.surfaceSunken)).padding(.top, 1)
             Text(s.text).font(s.status == .active || s.status == .waiting ? T.headline : T.body)
-                .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1).textSelection(.enabled)
-            Spacer()
+                .foregroundStyle(s.status == .todo ? P.ink3 : P.ink)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Spacer(minLength: 4)
             if s.status == .waiting {
                 Text("in \(state.countdown) s").font(T.mono).foregroundStyle(P.hold)
             } else if s.totalMs > 0 {
                 Text(String(format: "%.1f s", s.totalMs / 1000)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
             }
         }
-        .frame(height: 24)
+        .frame(minHeight: 24)
+        .padding(.vertical, 3)
         .accessibilityElement(children: .combine)
         .accessibilityValue("\(s.status.rawValue), \(String(format: "%.1f", s.totalMs / 1000)) seconds")
     }
 
+    private func badgeColor(for outcome: TaskRecord.Outcome) -> Color {
+        switch outcome {
+        case .done: return P.landed
+        case .needsReply, .partial, .unverified: return P.hold
+        case .preview: return P.ink2
+        case .stopped: return P.cutaway
+        case .active: return P.canopy
+        }
+    }
+
     var recent: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SectionHeader(text: "Recent", trailing: AnyView(Button("See all", action: openHistory).buttonStyle(LinkButton())))
-            if state.recent.isEmpty {
-                Text("Nothing yet. Ask for something above.").font(T.callout).foregroundStyle(P.ink2).frame(height: 26)
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(text: "Recent")
             ForEach(state.recent) { t in
-                HStack(spacing: 8) {
-                    StepGlyph(status: t.landed ? .done : .failed, preview: t.previewed)
-                    Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    if t.isDryRun {
-                        Text("Preview").font(T.caption).foregroundStyle(P.ink2)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(Capsule().fill(P.surfaceSunken))
+                let outcome = t.outcome
+                let color = badgeColor(for: outcome)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        StepGlyph(status: t.landed ? .done : .failed, preview: t.previewed)
+                        Text(t.displayTitle).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Text(t.outcomeLabel)
+                            .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(color)
+                            .padding(.horizontal, 6).padding(.vertical, 1.5)
+                            .background(Capsule().fill(color.opacity(0.14)))
+                        Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+                        Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 30, alignment: .trailing)
                     }
-                    Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
-                    Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
+                    .frame(minHeight: 24)
+                    if let note = t.latestNote {
+                        Text(note)
+                            .font(T.caption).foregroundStyle(P.ink2)
+                            .lineSpacing(2)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 24)
+                    }
                 }
-                .frame(height: 26)
                 .contextMenu {
                     Button("Copy prompt") { _ = state.pasteboard.write(t.title) }
                     if !t.notes.isEmpty {
@@ -396,7 +531,6 @@ struct PopoverView: View {
     var footer: some View {
         HStack(spacing: 14) {
             Button("History", action: openHistory).buttonStyle(LinkButton())
-            Button("Settings", action: openSettings).buttonStyle(LinkButton())
             Spacer()
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(LinkButton())
         }

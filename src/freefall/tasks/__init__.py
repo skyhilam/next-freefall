@@ -8,6 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..audio.utterance import normalize_for_dedupe
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -155,6 +157,16 @@ class TaskStore:
             (task_id, self.session, kind, text, time.time()),
         )
         self.db.commit()
+
+    def find_open_by_title(self, title: str) -> Task | None:
+        key = normalize_for_dedupe(title)
+        if not key:
+            return None
+        rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status!='done' ORDER BY id")
+        for r in rows:
+            if normalize_for_dedupe(r[1]) == key:
+                return self._row(r)
+        return None
 
     def summary(self) -> str:
         rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status!='done' ORDER BY id")

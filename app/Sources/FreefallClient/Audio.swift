@@ -6,10 +6,12 @@ import Foundation
 /// Converts any PCM buffer to 24 kHz mono 16-bit little-endian samples.
 public final class PCMConverter {
     public static let outputFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
+    public let inputFormat: AVAudioFormat
     let converter: AVAudioConverter
 
     public init?(from input: AVAudioFormat) {
         guard let c = AVAudioConverter(from: input, to: Self.outputFormat) else { return nil }
+        inputFormat = input
         // A discrete microphone layout has no speaker positions for a mono
         // downmix. Core Audio may return full buffers of zeros in that case.
         // Take the first input channel, leaving standard layouts unchanged.
@@ -18,6 +20,13 @@ public final class PCMConverter {
             c.channelMap = [0]
         }
         converter = c
+    }
+
+    public static func formatsMatch(_ a: AVAudioFormat, _ b: AVAudioFormat) -> Bool {
+        a.sampleRate == b.sampleRate
+            && a.channelCount == b.channelCount
+            && a.commonFormat == b.commonFormat
+            && a.isInterleaved == b.isInterleaved
     }
 
     public func convert(_ buffer: AVAudioPCMBuffer) -> [Int16] {
@@ -109,7 +118,7 @@ public final class MicrophonePermission: ObservableObject {
                   request: { await AVCaptureDevice.requestAccess(for: .audio) })
     }
 
-    init(readStatus: @escaping () -> AVAuthorizationStatus, request: @escaping () async -> Bool) {
+    public init(readStatus: @escaping () -> AVAuthorizationStatus, request: @escaping () async -> Bool) {
         self.readStatus = readStatus
         self.request = request
         status = readStatus()
@@ -148,8 +157,11 @@ public protocol MicrophoneStreaming: AnyObject {
 /// prompt for permission); nothing starts it until the user holds the talk key.
 public final class MicStreamer: MicrophoneStreaming {
     let engine = AVAudioEngine()
+    private let audioLock = NSLock()
     var converter: PCMConverter?
     var chunker = PCMChunker()
+    private var configObserver: NSObjectProtocol?
+    private var reconfiguredOnce = false
     public var onChunk: ((Data) -> Void)?
     public var onLevel: ((Double) -> Void)?
     public private(set) var running = false
@@ -158,10 +170,13 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public init() {}
 
+    deinit { removeConfigObserver() }
+
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
 
     public func start() throws {
         guard !running else { return }
+        reconfiguredOnce = false
         let input = engine.inputNode
         if var id = deviceID, let unit = input.audioUnit {
             // A device that vanished since Settings listed it: keep the default.
@@ -169,7 +184,10 @@ public final class MicStreamer: MicrophoneStreaming {
                                      &id, UInt32(MemoryLayout<UInt32>.size))
         }
         let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
-        converter = PCMConverter(from: fmt)
+        audioLock.withLock {
+            converter = PCMConverter(from: fmt)
+            chunker = PCMChunker()
+        }
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
         do {
             try engine.start()
@@ -177,9 +195,51 @@ public final class MicStreamer: MicrophoneStreaming {
             // Left in place, this tap makes the next start install a second
             // one on bus 0, and AVAudioEngine raises an uncaught exception.
             input.removeTap(onBus: 0)
+            audioLock.withLock { converter = nil }
             throw error
         }
         running = true
+        installConfigObserver()
+    }
+
+    private func installConfigObserver() {
+        removeConfigObserver()
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleConfigurationChange()
+        }
+    }
+
+    private func removeConfigObserver() {
+        if let obs = configObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configObserver = nil
+        }
+    }
+
+    private func handleConfigurationChange() {
+        guard running, !engine.isRunning, !reconfiguredOnce else { return }
+        reconfiguredOnce = true
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        if var id = deviceID, let unit = input.audioUnit {
+            _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                     &id, UInt32(MemoryLayout<UInt32>.size))
+        }
+        let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
+        audioLock.withLock { converter = PCMConverter(from: fmt) }
+        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
+        do {
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            removeConfigObserver()
+            running = false
+            audioLock.withLock { converter = nil }
+        }
     }
 
     /// The format the microphone tap is installed with: the input hardware's
@@ -193,19 +253,32 @@ public final class MicStreamer: MicrophoneStreaming {
     }
 
     public func stop() {
+        removeConfigObserver()
         guard running else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         running = false
-        if let tail = chunker.flush() { onChunk?(tail) }
+        let tail = audioLock.withLock {
+            converter = nil
+            defer { chunker = PCMChunker() }
+            return chunker.flush()
+        }
+        if let tail { onChunk?(tail) }
     }
 
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
-        if converter == nil { converter = PCMConverter(from: buf.format) }
-        guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
+        let converted: ([Int16], [Data])? = audioLock.withLock {
+            if converter == nil || !PCMConverter.formatsMatch(converter!.inputFormat, buf.format) {
+                converter = PCMConverter(from: buf.format)
+            }
+            guard let samples = converter?.convert(buf), !samples.isEmpty else { return nil }
+            reconfiguredOnce = false
+            return (samples, chunker.push(samples))
+        }
+        guard let (samples, chunks) = converted else { return }
         onLevel?(AudioLevel.level(samples))
-        for c in chunker.push(samples) { onChunk?(c) }
+        for c in chunks { onChunk?(c) }
     }
 }
 

@@ -14,6 +14,8 @@ public struct ExecOutcome: Sendable {
     public var postedAt: Double?
     /// AX read-back and other facts for `computer.command.results.observed`.
     public var observed: [String: String]
+    /// Structured extra fields merged into `observedJSON` (e.g. `inspect` crop).
+    public var observedExtra: [String: JSONValue] = [:]
     /// The OS events this command maps to (always filled, also in dry-run).
     public var planned: [OSEvent]
     /// Global point the companion should fly to, if any.
@@ -40,6 +42,7 @@ public struct ExecOutcome: Sendable {
     public var observedJSON: JSONValue {
         var o: [String: JSONValue] = ["via": .string(via)]
         for (k, v) in observed { o[k] = .string(v) }
+        for (k, v) in observedExtra { o[k] = v }
         return .object(o)
     }
 }
@@ -1041,6 +1044,31 @@ public final class Executor {
     }
 
     // MARK: - Stop
+
+    /// Release only a held mouse button (leaving held keyboard keys down).
+    /// Returns the released button name (e.g. `["mouse_left"]`) or `[]`.
+    @discardableResult
+    public func releaseMouseOnly() -> [String] {
+        guard let button = held.button else { return [] }
+        let name = "mouse_\(button.rawValue)"
+        var evs: [OSEvent] = []
+        if let p = pressedAt {
+            evs.append(OSEvent(.mouseDrag, x: Double(p.x), y: Double(p.y), button: button, flags: held.flags))
+            evs.append(OSEvent(.mouseUp, x: Double(p.x), y: Double(p.y), button: button, flags: held.flags))
+        } else {
+            evs.append(OSEvent(.mouseUp, button: button, flags: held.flags))
+        }
+        held.button = nil
+        pressedAt = nil
+        switch mode {
+        case .dryRun, .guide: break
+        case .drive:
+            for e in evs { try? poster.post(e, to: .system) }
+        case .background:
+            if let pid = lastPID { for e in evs { try? poster.post(e, to: .process(pid)) } }
+        }
+        return [name]
+    }
 
     /// Release every held key and button. Returns the names released
     /// (for `computer.input.nack.released`).

@@ -181,6 +181,8 @@ def check_base_url(vendor: str, url: str) -> None:
 # The repeat detector and Esc twice still stop a run that goes nowhere.
 DEFAULT_MAX_TURNS = 6
 DRIVE_MAX_TURNS = 10
+DRIVE_PROGRESS_TURNS = 14
+BACKGROUND_PROGRESS_TURNS = 10
 
 
 @dataclass
@@ -204,7 +206,7 @@ class Config:
     # run), DEFAULT_MAX_TURNS otherwise. Any other value, from the config
     # file, FREEFALL_MAX_TURNS or --max-turns, is used in every mode.
     max_turns: int = 0
-    max_seconds: float = 120.0
+    max_seconds: float = 180.0
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
@@ -266,7 +268,7 @@ class Config:
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-live-1"
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
-    live_silence_ms: int = 300  # end-of-speech silence before the live model answers
+    live_silence_ms: int = 450  # end-of-speech silence before the live model answers
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual

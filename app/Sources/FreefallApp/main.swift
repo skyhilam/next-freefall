@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var openHotkey: Hotkey?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
+    private var lastExternalApp: NSRunningApplication?
+    private var externalAppObserver: NSObjectProtocol?
     private var indicatorObserver: AnyCancellable?
     /// Built-in updates (design: src/freefall/update.py): nothing is asked until the user clicks
     /// "Check for Updates…" or turns on the daily check.
@@ -60,6 +62,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         editItem.submenu = edit
         main.addItem(editItem)
         NSApp.mainMenu = main
+    }
+
+    private func rememberExternalFrontmost() {
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              !front.isTerminated else { return }
+        lastExternalApp = front
+    }
+
+    private func topExternalApplication() -> NSRunningApplication? {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        var visiblePIDs: [pid_t] = []
+        var appsByPID: [pid_t: NSRunningApplication] = [:]
+        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] {
+            for info in list {
+                guard (info[kCGWindowLayer as String] as? Int) == 0,
+                      ((info[kCGWindowAlpha as String] as? Double) ?? 1) > 0,
+                      let bounds = info[kCGWindowBounds as String] as? [String: CGFloat],
+                      (bounds["Width"] ?? 0) > 1, (bounds["Height"] ?? 0) > 1,
+                      let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                      pid != ownPID,
+                      let app = NSRunningApplication(processIdentifier: pid),
+                      !app.isTerminated,
+                      app.activationPolicy == .regular else { continue }
+                if !visiblePIDs.contains(pid) {
+                    visiblePIDs.append(pid)
+                    appsByPID[pid] = app
+                }
+            }
+        }
+        if let preferred = SubmitFocusHandoff.preferredExternalPID(
+            lastPID: lastExternalApp?.processIdentifier,
+            ownPID: ownPID,
+            visibleWindowOwnerPIDs: visiblePIDs
+        ), let app = appsByPID[preferred] {
+            return app
+        }
+        if let prev = lastExternalApp, !prev.isTerminated, prev.processIdentifier != ownPID {
+            return prev
+        }
+        return nil
+    }
+
+    private func activateExternalApp() -> Bool {
+        guard let target = topExternalApplication() else { return false }
+        lastExternalApp = target
+        if #available(macOS 14.0, *) {
+            NSApp.yieldActivation(to: target)
+        }
+        return target.activate(options: .activateIgnoringOtherApps)
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -103,6 +156,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         state.runOnboarding = { [weak self] in self?.rerunOnboarding() }
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
+        rememberExternalFrontmost()
+        externalAppObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self,
+                  let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                  !app.isTerminated else { return }
+            self.lastExternalApp = app
+        }
+        state.yieldFocusBeforeSubmit = { [weak self] in
+            guard let self else { return false }
+            return SubmitFocusHandoff.perform(
+                popoverShown: self.popover.isShown,
+                panelVisible: self.commandPanel?.isVisible == true,
+                panelKey: self.commandPanel?.isKeyWindow == true,
+                appActive: NSApp.isActive,
+                closePopover: { self.popover.performClose(nil) },
+                closePanel: { self.commandPanel?.orderOut(nil) },
+                deactivateApp: { NSApp.deactivate() },
+                activatePreviousApp: { self.activateExternalApp() }
+            )
+        }
+        state.retryActivateExternalApp = { [weak self] in
+            self?.activateExternalApp() ?? false
+        }
         registerShortcuts()
         state.recordStatus()  // what `freefall-client doctor` reports for this app, not for a terminal
         // Look for a signed-in Codex CLI up front, so a user on the Demo model
@@ -140,6 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// The command box: the popover under the menu-bar icon when the icon is
     /// on screen and clear of the notch, else a floating window (CommandBox).
     func openCommandBox() {
+        rememberExternalFrontmost()
         NSApp.activate(ignoringOtherApps: true)
         showCommandBox()
     }
@@ -150,6 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// (under the menu bar, behind the notch, past an edge), the floating
     /// window opens on that screen instead (public #1007, #854).
     func showCommandBox() {
+        rememberExternalFrontmost()
         guard !popover.isShown else { return }
         if let p = commandPanel, p.isVisible {  // already open, maybe because the popover did not fit
             p.makeKeyAndOrderFront(nil)
@@ -228,6 +309,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// it opens from a menu-bar click (or the popover fallback) while
     /// another app is in front.
     func showCommandPanel(on screen: NSScreen? = nil) {
+        rememberExternalFrontmost()
         NSApp.activate(ignoringOtherApps: true)
         popover.performClose(nil)
         if let p = commandPanel, p.isVisible, screen == nil || p.screen == screen {
@@ -316,10 +398,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let held = systemHolds(talk)
         state.shortcutNote = !taken.isEmpty
             ? "\(taken.joined(separator: " and ")) is already used by another app. Pick another shortcut."
-            : (held ? SystemShortcuts.note(talk) : nil)
+            : (held ? SystemShortcuts.note(talk, symbolicHotKeys: AppState.symbolicHotKeys,
+                                           keyboardSources: AppState.keyboardSources) : nil)
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        if let obs = externalAppObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            externalAppObserver = nil
+        }
         state.session?.close()
         state.cancelChatGPTSignIn?()  // a `codex login` still waiting stops with the app
         state.brain.stop()  // only stops a brain this app started

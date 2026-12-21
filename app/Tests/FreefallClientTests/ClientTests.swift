@@ -1006,6 +1006,29 @@ import Testing
         }
     }
 
+    @Test func keyboardLayoutMergeUpgradesKeypadFromFallbackWithoutOverwritingMainKeys() {
+        let shiftFlag = Keys.modifierFlags["shift"]!
+        let primary: [String: KeyStroke] = [
+            ".": KeyStroke(code: 65, flags: 0),          // keypad decimal (e.g. Cangjie)
+            "=": KeyStroke(code: 29, flags: shiftFlag),  // ISO main key
+            "_": KeyStroke(code: 94, flags: 0),          // JIS main key
+            "*": KeyStroke(code: 67, flags: 0),          // keypad multiply
+        ]
+        let fallback: [String: KeyStroke] = [
+            ".": KeyStroke(code: 47, flags: 0),          // main keyboard period
+            "a": KeyStroke(code: 0, flags: 0),           // missing in primary
+            "=": KeyStroke(code: 24, flags: 0),          // ANSI main key (must not overwrite)
+            "_": KeyStroke(code: 27, flags: shiftFlag),  // ANSI main key (must not overwrite)
+            "*": KeyStroke(code: 68, flags: 0),          // keypad fallback (must not overwrite)
+        ]
+        let merged = KeyboardLayout.merge(primary: primary, fallback: fallback)
+        #expect(merged["."] == KeyStroke(code: 47, flags: 0))
+        #expect(merged["a"] == KeyStroke(code: 0, flags: 0))
+        #expect(merged["="] == KeyStroke(code: 29, flags: shiftFlag))
+        #expect(merged["_"] == KeyStroke(code: 94, flags: 0))
+        #expect(merged["*"] == KeyStroke(code: 67, flags: 0))
+    }
+
     @Test func keyboardLayoutResolvesFromBackgroundQueueWithoutCrash() async {
         await MainActor.run { KeyboardLayout.shared.warmUp() }
         let code: UInt16? = await withCheckedContinuation { c in

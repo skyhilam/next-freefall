@@ -38,4 +38,39 @@ import Testing
         #expect(samples.count >= 960)  // at least one 40 ms packet at 24 kHz
         #expect(AudioLevel.rms(samples) > 0.1)
     }
+
+    @Test func micStreamerRebuildsConverterWhenBluetoothFormatChanges() throws {
+        let streamer = MicStreamer()
+        var emitted: [Data] = []
+        streamer.onChunk = { emitted.append($0) }
+
+        func makeTone(rate: Double, channels: AVAudioChannelCount) throws -> AVAudioPCMBuffer {
+            let fmt = try format(rate, channels)
+            let buf = try #require(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(rate / 10)))
+            buf.frameLength = buf.frameCapacity
+            let data = try #require(buf.floatChannelData)
+            for ch in 0..<Int(channels) {
+                for i in 0..<Int(buf.frameLength) {
+                    data[ch][i] = 0.25 * sin(2 * .pi * 440 * Float(i) / Float(rate))
+                }
+            }
+            return buf
+        }
+
+        streamer.handle(try makeTone(rate: 48_000, channels: 1))
+        let countAfterFirst = emitted.count
+        #expect(countAfterFirst > 0)
+
+        // Simulate Bluetooth A2DP <-> HFP mid-capture format switch (16 kHz / 1 ch and 44.1 kHz / 2 ch).
+        let hfp = try makeTone(rate: 16_000, channels: 1)
+        streamer.handle(hfp)
+        #expect(emitted.count > countAfterFirst)
+        let countAfterHFP = emitted.count
+
+        let a2dp = try makeTone(rate: 44_100, channels: 2)
+        streamer.handle(a2dp)
+        #expect(emitted.count > countAfterHFP)
+        #expect(PCMConverter.formatsMatch(try format(44_100, 2), a2dp.format))
+        #expect(!PCMConverter.formatsMatch(try format(16_000, 1), a2dp.format))
+    }
 }

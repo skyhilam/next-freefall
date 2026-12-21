@@ -255,17 +255,25 @@
         "error": {"type": "string"},
         "observed": {"type": "object"}
       },
-      "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}]
+      "examples": [
+        {"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"},
+        {"cmd_id": "0003", "ok": true, "at": 3.0, "observed": {"via": "high-res-inspect", "inspect": {"jpeg": "/9j/4AAQ", "width": 160, "height": 120}}}
+      ]
     },
     "InputNack": {
       "x-events": ["computer.input.nack"], "x-direction": "client-to-brain", "x-swift": "InputNack",
       "type": "object", "required": ["scope", "cmd_ids", "released"], "additionalProperties": false,
       "properties": {
-        "scope": {"enum": ["user-input", "escape", "permission"]},
+        "scope": {"enum": ["user-input", "pointer", "keyboard", "all", "escape", "permission"]},
         "cmd_ids": {"type": "array", "items": {"type": "string"}},
         "released": {"type": "array", "items": {"type": "string"}}
       },
-      "examples": [{"scope": "escape", "cmd_ids": ["0003"], "released": []}]
+      "examples": [
+        {"scope": "escape", "cmd_ids": ["0003"], "released": []},
+        {"scope": "pointer", "cmd_ids": ["0004"], "released": ["mouse_left"]},
+        {"scope": "keyboard", "cmd_ids": ["0005"], "released": ["shift"]},
+        {"scope": "all", "cmd_ids": ["0006"], "released": []}
+      ]
     },
     "TaskAction": {
       "x-events": ["task.activate", "task.dismiss", "task.finish"], "x-direction": "client-to-brain",
@@ -330,6 +338,7 @@
       "properties": {
         "n": {"type": "integer", "minimum": 1},
         "role": {"type": "string"},
+        "subrole": {"type": "string"},
         "title": {"type": "string"},
         "label": {"type": "string"},
         "placeholder": {"type": "string"},

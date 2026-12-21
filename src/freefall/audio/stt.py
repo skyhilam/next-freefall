@@ -129,13 +129,22 @@ KEYLESS_VENDORS = {"openai-compatible"}
 
 
 class OpenAITranscription:
-    def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai", language: str = ""):
+    def __init__(
+        self,
+        model: str,
+        api_key: str | None,
+        base_url: str,
+        vendor: str = "openai",
+        language: str = "",
+        context_hint: str = "",
+    ):
         self.model = model
         self.vendor = vendor
         self.name = f"{vendor}:{model}"
         self._key = api_key
         self.base_url = base_url
         self.language = normalize_language(language)
+        self.context_hint = " ".join((context_hint or "").split())[:120]
         self.last_ms = 0.0
         self.last_request: dict[str, str] = {}  # form fields of the last call (tests, logs); never the key
 
@@ -147,6 +156,10 @@ class OpenAITranscription:
             data["prompt"] = CANTONESE_STT_PROMPT
         elif self.language:
             data["language"] = self.language
+        if self.context_hint:
+            base = data.get("prompt", "")
+            hint = f"Context terms: {self.context_hint}"
+            data["prompt"] = (f"{base} {hint}" if base else hint)[:400]
         return data
 
     @property
@@ -179,26 +192,38 @@ class OpenAITranscription:
 class GeminiTranscription:
     _PROMPT = "Transcribe this audio verbatim. Return only the spoken words, or an empty string if there is no speech."
 
-    def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
+    def __init__(
+        self,
+        model: str,
+        api_key: str | None,
+        base_url: str,
+        language: str = "",
+        context_hint: str = "",
+    ):
         self.model = (model or "gemini-3.5-flash-lite").removeprefix("models/")
         self.name = f"gemini:{self.model}"
         self._key = api_key
         self.base_url = base_url
         self.language = normalize_language(language)
+        self.context_hint = " ".join((context_hint or "").split())[:120]
         self.last_ms = 0.0
 
     @property
     def prompt(self) -> str:
         if not self.language:
-            return self._PROMPT
-        if self.language == "yue":
-            return (
+            base = self._PROMPT
+        elif self.language == "yue":
+            base = (
                 "The speaker speaks Hong Kong Cantonese (粵語/廣東話), often mixed with English "
                 "software or technical terms. Transcribe verbatim in Traditional Chinese (繁體中文), "
                 "preserving natural Cantonese wording and English terms. "
                 "Return only the spoken words, or an empty string if there is no speech."
             )
-        return f"The speaker uses {language_name(self.language)}. " + self._PROMPT
+        else:
+            base = f"The speaker uses {language_name(self.language)}. " + self._PROMPT
+        if self.context_hint:
+            return base + f" On-screen context terms (spelling bias only; never invent speech): {self.context_hint}"
+        return base
 
     @property
     def key_missing(self) -> bool:
@@ -274,8 +299,22 @@ class LocalWhisper(OpenAITranscription):
     refused (never followed), proxy settings from the environment are ignored
     (a proxy would carry the audio off the Mac), and no key is sent."""
 
-    def __init__(self, model: str, base_url: str, language: str = "", timeout_s: float = 60.0):
-        super().__init__(model or LOCAL_DEFAULT_MODEL, None, loopback_url(base_url), LOCAL_VENDOR, language)
+    def __init__(
+        self,
+        model: str,
+        base_url: str,
+        language: str = "",
+        timeout_s: float = 60.0,
+        context_hint: str = "",
+    ):
+        super().__init__(
+            model or LOCAL_DEFAULT_MODEL,
+            None,
+            loopback_url(base_url),
+            LOCAL_VENDOR,
+            language,
+            context_hint=context_hint,
+        )
         self.timeout_s = timeout_s
 
     @property
@@ -441,7 +480,7 @@ def voice_stays_local(config: Config) -> bool:
     return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
 
 
-def make_stt(spec: str, config: Config) -> STT:
+def make_stt(spec: str, config: Config, *, context_hint: str = "") -> STT:
     vendor, model = split_spec(spec)
     language = getattr(config, "stt_language", "")
     if vendor == "fake":
@@ -449,13 +488,26 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == "off":
         return OffSTT()
     if vendor == LOCAL_VENDOR:
-        return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
+        return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language, context_hint=context_hint)
     if vendor in {"openai", "groq", "openai-compatible"}:
-        return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
+        return OpenAITranscription(
+            model,
+            config.api_key(vendor),
+            config.base_url(vendor),
+            vendor,
+            language,
+            context_hint=context_hint,
+        )
     if vendor == "deepseek":
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
     if is_local(spec):
         return LocalTranscription(spec, normalize_language(language))
     if vendor == "gemini":
-        return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"), language)
+        return GeminiTranscription(
+            model,
+            config.api_key("gemini"),
+            config.base_url("gemini"),
+            language,
+            context_hint=context_hint,
+        )
     raise ValueError(f"unknown STT {spec!r}")

@@ -13,16 +13,21 @@ final class AppNotesModel: ObservableObject {
     @Published private(set) var choices: [String] = []
     private let work = DispatchQueue(label: "ai.freefall.app-notes")
     private let appPath: String
+    var listRunningApps: () -> [(name: String?, regular: Bool)] = {
+        NSWorkspace.shared.runningApplications.map {
+            (name: $0.localizedName, regular: $0.activationPolicy == .regular)
+        }
+    }
+    var ownAppName: () -> String? = { NSRunningApplication.current.localizedName }
+    /// Optional in-memory override for isolated tests; nil uses the real brain CLI.
+    var executeOverride: (([String]) -> AppNotes.Answer?)?
 
     init(appPath: String = Bundle.main.bundleURL.path) {
         self.appPath = appPath
     }
 
     func refreshChoices() {
-        let running = NSWorkspace.shared.runningApplications.map {
-            (name: $0.localizedName, regular: $0.activationPolicy == .regular)
-        }
-        choices = AppNotes.choices(running: running, own: NSRunningApplication.current.localizedName)
+        choices = AppNotes.choices(running: listRunningApps(), own: ownAppName())
     }
 
     func refresh() { run(AppNotes.listArguments) }
@@ -33,6 +38,17 @@ final class AppNotesModel: ObservableObject {
 
     private func run(_ arguments: [String], done: @escaping (Bool) -> Void = { _ in }) {
         guard !working else { return }
+        if let executeOverride {
+            let got = executeOverride(arguments)
+            if let got {
+                answer = got
+                error = got.ok ? nil : got.error
+            } else {
+                error = "The brain did not answer. Try again in a moment."
+            }
+            done(got?.ok == true)
+            return
+        }
         guard let cmd = try? BrainLaunch.pythonCommand(
             arguments, install: BrainProcess.readInstall(), bundlePath: appPath,
             uvCandidates: BrainProcess.uvCandidates, exists: { FileManager.default.fileExists(atPath: $0) })

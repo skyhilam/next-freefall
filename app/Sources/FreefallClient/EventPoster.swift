@@ -135,6 +135,9 @@ public final class CGEventPoster: EventPoster {
             tag(ev, flags: e.flags | stroke.flags)
             deliver(ev, target)
             downStrokes[key] = e.kind == .keyDown ? stroke : nil
+            if e.kind == .keyUp && (key == "return" || key == "tab") {
+                usleep(4_000)
+            }
         case .unicode:
             let units = Array((e.text ?? "").utf16)
             for down in [true, false] {
@@ -145,6 +148,7 @@ public final class CGEventPoster: EventPoster {
                 tag(ev, flags: e.flags)
                 deliver(ev, target)
             }
+            usleep(4_000)
         case .scroll:
             guard let ev = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: Int32(e.dy), wheel2: Int32(e.dx), wheel3: 0) else {
                 throw PostError.createFailed("scroll")

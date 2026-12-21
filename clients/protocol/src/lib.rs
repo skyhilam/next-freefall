@@ -241,6 +241,9 @@ pub struct CommandResults {
 #[serde(rename_all = "kebab-case")]
 pub enum NackScope {
     UserInput,
+    Pointer,
+    Keyboard,
+    All,
     Escape,
     Permission,
 }

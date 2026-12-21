@@ -147,4 +147,17 @@ final class MemoryDefaults: UserDefaults {
         #expect(!SystemShortcuts.holds(talk, symbolicHotKeys: nil, keyboardSources: 2))
         #expect(SystemShortcuts.note(controlSpace).contains("switches the keyboard input source"))
     }
+
+    @Test func spotlightOnControlSpaceIsDetectedEvenWithOneKeyboard() {
+        let table: [String: Any] = [
+            "60": hotKey(enabled: false, key: 49, flags: 262_144),
+            "64": ["enabled": true, "value": ["parameters": [65_535, 49, 262_144], "type": "standard"]],
+        ]
+        #expect(SystemShortcuts.spotlightShortcuts(symbolicHotKeys: nil).isEmpty)
+        #expect(SystemShortcuts.spotlightShortcuts(symbolicHotKeys: table) == [controlSpace])
+        #expect(SystemShortcuts.holds(controlSpace, symbolicHotKeys: table, keyboardSources: 1))
+        #expect(SystemShortcuts.defaultTalk(symbolicHotKeys: table, keyboardSources: 1) == SystemShortcuts.fallbackTalk)
+        #expect(SystemShortcuts.note(controlSpace, symbolicHotKeys: table, keyboardSources: 1).contains("Spotlight"))
+        #expect(SystemShortcuts.movedNote(symbolicHotKeys: table, keyboardSources: 1).contains("Spotlight"))
+    }
 }

@@ -271,11 +271,14 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var dialog: String?
     /// The open menu, popover, sheet or dialog it sits in (`ElementContext.layer`), on top of the app.
     public var layer: String?
+    /// AX subrole (e.g. AXCloseButton, AXMinimizeButton) when available.
+    public var subrole: String? = nil
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
                 x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
-                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil) {
+                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil, subrole: String? = nil) {
         self.n = n
         self.layer = layer
+        self.subrole = subrole
         self.enabled = enabled
         self.help = help
         self.ancestor = ancestor
@@ -353,6 +356,9 @@ public struct CommandResults: Codable, Equatable, Sendable {
 
 public enum NackScope: String, Codable, Sendable {
     case userInput = "user-input"
+    case pointer
+    case keyboard
+    case all
     case escape
     case permission
 }

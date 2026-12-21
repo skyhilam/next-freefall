@@ -1854,6 +1854,47 @@ def risk_answer(answers, name: str) -> Answer | None:
     return None
 
 
+CLOSE_TARGET_PREFIX = "closes window, tab or app"
+_CLOSE_TARGET_ROLES = frozenset({"AXButton", "AXMenuItem", "AXMenuButton", "AXTab", "AXLink", "AXImage"})
+_CLOSE_TARGET_NAME_RX = re.compile(
+    r"^(?:close(?:\s+(?:button|window|tab|all(?:\s+tabs|\s+windows)?))?|quit(?:\s+\S.{0,40})?|"
+    r"force\s+quit|exit(?:\s+app)?|關閉(?:按鈕|視窗|窗口|分頁|標籤頁)?|結束(?:\s*\S.{0,20})?|"
+    r"退出(?:\s*\S.{0,20})?|強制結束|閉じる|終了)$",
+    re.I,
+)
+_CLOSE_TARGET_ID_RX = re.compile(r"(?:^|[^a-z])(?:close[_-]?button|close[_-]?tab|close[_-]?window)(?:[^a-z]|$)", re.I)
+_CLOSE_UNDER_RX = re.compile(
+    r"(?:AXCloseButton|close\s+button|close\s+window|close\s+tab|\bquit\b|關閉按鈕|關閉視窗|關閉分頁)",
+    re.I,
+)
+_CLOSE_PRESS_VERBS = frozenset({"click", "double", "el_press", "hold", "release"})
+
+
+def is_close_target(el: object) -> bool:
+    """True when `el` is a window close control or a non-dialog close/quit button."""
+    if not isinstance(el, dict):
+        return False
+    if el.get("subrole") == "AXCloseButton":
+        return True
+    if element_dialog(el):
+        return False
+    role = str(el.get("role") or "")
+    if role and role not in _CLOSE_TARGET_ROLES:
+        return False
+    el_id = str(el.get("id") or "").strip()
+    if el_id and _CLOSE_TARGET_ID_RX.search(el_id):
+        return True
+    return any(_CLOSE_TARGET_NAME_RX.match(n.strip()) for n in element_names(el))
+
+
+def _checks_close_click(cmd: Command) -> bool:
+    if cmd.verb in ("click", "double", "el_press"):
+        return True
+    if cmd.verb in ("hold", "release") and cmd.args.get("key") in ("mouse", "all"):
+        return True
+    return False
+
+
 class SafetyGate:
     def __init__(
         self,
@@ -2057,15 +2098,19 @@ class SafetyGate:
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
         """Why the action asks whatever the score, or "". A target whose own
         names are a risky word (button "Delete selected", an icon button with
-        help "Move to Trash", a Submit button); or a button in a dialog whose
-        title or text is risky (OK under "Delete Report 12?"), unless the
-        button backs out (Cancel, No)."""
+        help "Move to Trash", a Submit button); a non-dialog close/quit button
+        or AXCloseButton; or a button in a dialog whose title or text is risky
+        (OK under "Delete Report 12?"), unless the button backs out (Cancel, No)."""
         if under and risky(under):
             return f"target is {under}"
+        if _checks_close_click(cmd) and under and _CLOSE_UNDER_RX.search(under):
+            return f"{CLOSE_TARGET_PREFIX}: {under}"
         for el in SafetyGate._elements(cmd, targets):
             names = element_names(el)
             if any(risky(n) for n in names):
                 return f"target is {element_describe(el)}"
+            if _checks_close_click(cmd) and is_close_target(el):
+                return f"{CLOSE_TARGET_PREFIX}: {element_describe(el)}"
             dialog = element_dialog(el)
             if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
@@ -2261,6 +2306,12 @@ class SafetyGate:
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
                 return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
+            if v.reason.startswith(CLOSE_TARGET_PREFIX):
+                # Clicking a close/quit button asks even with confirmations off.
+                return Verdict("confirm", v.reason, v.risk, v.decision_ms, v.backend)
+            el = command_element(cmd)
+            if _checks_close_click(cmd) and el is not None and is_close_target(el):
+                return Verdict("confirm", f"{CLOSE_TARGET_PREFIX}: {element_describe(el)}", v.risk, v.decision_ms, v.backend)
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 

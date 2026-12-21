@@ -87,8 +87,9 @@ def addressed_to_agent() -> Question:
         kind="predicate",
         instructions=(
             "Is this transcript chunk a request or instruction addressed to the computer "
-            "assistant (as opposed to background talk, a phone call, or the user talking "
-            "to someone else)?"
+            "assistant (as opposed to background talk, TV/media audio, a phone call, or "
+            "the user talking to someone else)? Consider multilingual and Cantonese+English "
+            "code-switched commands as well as prior conversation context if provided."
         ),
     )
 

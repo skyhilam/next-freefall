@@ -11,6 +11,20 @@ from ._http import _safe_error_text, ascii_api_key, ensure_ascii_headers
 from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after
 
 
+REASONING_HEADROOM = 2048
+MAX_OUTPUT_CAP = 8192
+
+
+def output_budget(max_tokens: int) -> int:
+    """max_output_tokens for a turn of `max_tokens` visible tokens.
+    Reasoning models bill internal reasoning against max_output_tokens, so
+    give them headroom on top of the turn's visible budget (billed only
+    when used), matching openrouter.py and gemini.py."""
+    if max_tokens <= 0:
+        return max_tokens
+    return max(max_tokens, min(max_tokens + REASONING_HEADROOM, MAX_OUTPUT_CAP))
+
+
 def image_part(frame: Frame):
     data = base64.b64encode(frame.jpeg).decode("ascii")
     return {"type": "input_image", "image_url": "data:image/jpeg;base64," + data}
@@ -44,7 +58,7 @@ class OpenAIResponses:
             "input": inputs(messages, images),
             "stream": True,
             "store": False,
-            "max_output_tokens": max_tokens,
+            "max_output_tokens": output_budget(max_tokens),
         }
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
@@ -92,10 +106,20 @@ class OpenAIResponses:
                             self.timing.input_tokens = usage.get("input_tokens")
                             self.timing.output_tokens = usage.get("output_tokens")
                             return
+                        elif kind == "response.incomplete":
+                            resp = event.get("response")
+                            details = resp.get("incomplete_details") if isinstance(resp, dict) else None
+                            if isinstance(details, dict) and details.get("reason") == "max_output_tokens":
+                                self.timing.truncated = True
+                                self.timing.mark_done()
+                                usage = (resp.get("usage") or {}) if isinstance(resp, dict) else {}
+                                self.timing.input_tokens = usage.get("input_tokens")
+                                self.timing.output_tokens = usage.get("output_tokens")
+                                return
+                            raise ProviderError(f"OpenAI Responses: {kind}" + _event_reason(event))
                         elif kind in (
                             "error",
                             "response.failed",
-                            "response.incomplete",
                             "response.refusal.done",
                         ):
                             raise ProviderError(f"OpenAI Responses: {kind}" + _event_reason(event))

@@ -60,9 +60,11 @@ class OpenAIRealtimeBackend:
         *,
         api_key: str | None,
         base_url: str = "https://api.openai.com/v1",
-        silence_ms: int = 300,
+        silence_ms: int = 700,
         speak: bool = False,
         transcribe: str | None = "gpt-4o-mini-transcribe",
+        language: str = "",
+        context_hint: str = "",
     ):
         if not api_key:
             raise ProviderError(f"no {self.vendor} API key")
@@ -73,6 +75,8 @@ class OpenAIRealtimeBackend:
         self.silence_ms = silence_ms
         self.speak = speak
         self.transcribe = transcribe
+        self.language = language
+        self.context_hint = " ".join((context_hint or "").split())[:120]
         self._ws = None
         self._cm = None
         self._lock = asyncio.Lock()
@@ -97,7 +101,20 @@ class OpenAIRealtimeBackend:
             },
         }
         if self.transcribe:
-            audio_in["transcription"] = {"model": self.transcribe}
+            from ..audio.stt import CANTONESE_STT_PROMPT, normalize_language
+
+            tx_cfg: dict[str, Any] = {"model": self.transcribe}
+            code = normalize_language(self.language)
+            if code == "yue":
+                tx_cfg["language"] = "zh"
+                tx_cfg["prompt"] = CANTONESE_STT_PROMPT
+            elif code:
+                tx_cfg["language"] = code
+            if self.context_hint:
+                base = tx_cfg.get("prompt", "")
+                hint = f"Context terms: {self.context_hint}"
+                tx_cfg["prompt"] = (f"{base} {hint}" if base else hint)[:400]
+            audio_in["transcription"] = tx_cfg
         session: dict[str, Any] = {
             "type": "realtime",
             "instructions": system,
@@ -245,5 +262,6 @@ def create(model: str, config, **kw) -> OpenAIRealtimeBackend:
         model or "gpt-realtime-2.1",
         api_key=config.api_key("openai"),
         base_url=config.base_url("openai") or "https://api.openai.com/v1",
+        language=getattr(config, "stt_language", "") or "",
         **kw,
     )

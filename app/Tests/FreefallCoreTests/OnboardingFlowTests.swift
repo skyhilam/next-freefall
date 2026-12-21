@@ -75,14 +75,24 @@ private func apply(_ f: inout OnboardingFlow, _ m: Move, _ facts: OnboardingFlow
     #expect(apply(&f, .next, consent) && f.step == .permissions)
     #expect(!apply(&f, .skip, consent) && f.step == .permissions)
     #expect(apply(&f, .next, consent) && f.step == .voice)
-    #expect(apply(&f, .skip, consent) && f.step == .practice)  // practice is offered, and skippable with Done
+    // Skip on Voice finishes setup directly, skipping optional Practice.
+    #expect(f.skipTarget(consent) == nil)
     #expect(f.seen.isSuperset(of: [.share, .permissions]))
+    #expect(apply(&f, .skip, consent) && f.finished && !f.seen.contains(.practice))
     #expect(!f.canSkip)
-    #expect(!apply(&f, .skip, consent) && !f.finished)
-    #expect(apply(&f, .next, consent) && f.finished)  // Done without running the practice
+    #expect(!apply(&f, .skip, consent))
+    // Continue on Voice still visits optional Practice, and Done finishes.
+    var v = OnboardingFlow.walked(to: .voice)
+    #expect(apply(&v, .next, consent) && v.step == .practice && !v.finished)
+    #expect(!v.canSkip)
+    #expect(!apply(&v, .skip, consent) && !v.finished)
+    #expect(apply(&v, .next, consent) && v.finished)
     // Consent withdrawn by a model change on the way: Skip from voice is refused.
     var voice = OnboardingFlow.walked(to: .voice)
-    #expect(!apply(&voice, .skip, noConsent) && voice.step == .voice)
+    #expect(!apply(&voice, .skip, noConsent) && voice.step == .voice && !voice.finished)
+    // Negative: jumping straight to Voice without passing share/permissions cannot finish via Skip.
+    var directVoice = OnboardingFlow(step: .voice)
+    #expect(!apply(&directVoice, .skip, consent) && !directVoice.finished && directVoice.step == .voice)
 }
 
 @Test func allowedPermissionsAreNotAskedAgain() {

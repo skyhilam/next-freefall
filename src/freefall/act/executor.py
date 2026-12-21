@@ -41,6 +41,8 @@ class ExecResult:
     opened_app: str | None = None
     # What an `open` opened, as the client reports it: app | folder | url | draft.
     opened_kind: str | None = None
+    # Optional high-resolution region capture returned by the client for `inspect`.
+    inspect_frame: Frame | None = None
 
 
 class Executor:

@@ -2,12 +2,13 @@ import FreefallClient
 import SwiftUI
 
 /// History: tasks by day, each action with its six clocks
-/// (See, Send, Think, Act, App, Check). 780 x 520.
+/// (See, Send, Think, Act, App, Check). 860 x 580.
 struct HistoryView: View {
     @ObservedObject var state: AppState
     @ViewState var selection: String?
     @ViewState var query = ""
     @ViewState var copiedNote: String? = nil
+    @ViewState private var promptExpanded = false
 
     func copy(_ text: String) {
         copiedNote = state.pasteboard.write(text) ? "Copied" : "Could not copy"
@@ -80,7 +81,7 @@ struct HistoryView: View {
                 }
             }
             .searchable(text: $query, placement: .sidebar, prompt: "Search tasks")
-            .navigationSplitViewColumnWidth(230)
+            .navigationSplitViewColumnWidth(250)
         } detail: {
             if let t = Self.detailTask(from: state.tasks, matching: query, selection: selection) {
                 detail(t)
@@ -89,25 +90,49 @@ struct HistoryView: View {
             }
         }
         .tint(P.canopy)
-        .frame(width: 780, height: 520)
+        .frame(width: 860, height: 580)
         .onAppear {
             if selection == nil { selection = Self.detailTask(from: state.tasks, matching: query, selection: nil)?.id }
         }
-        .onChange(of: selection) { _, _ in copiedNote = nil }
+        .onChange(of: selection) { _, _ in
+            copiedNote = nil
+            promptExpanded = false
+        }
+    }
+
+    private func outcomeColor(_ outcome: TaskRecord.Outcome) -> Color {
+        switch outcome {
+        case .done: return P.landed
+        case .needsReply, .partial, .unverified: return P.hold
+        case .preview: return P.ink2
+        case .stopped: return P.cutaway
+        case .active: return P.canopy
+        }
     }
 
     func row(_ t: TaskRecord) -> some View {
-        HStack(spacing: 8) {
+        let outcome = t.outcome
+        return HStack(alignment: .top, spacing: 8) {
             StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed,
                       preview: t.state != "active" && t.previewed)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(t.title).font(T.body).lineLimit(1)
-                Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(t.displayTitle).font(T.body).lineLimit(2)
+                HStack(spacing: 5) {
+                    Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)
+                    if outcome == .stopped || outcome == .unverified || outcome == .preview || outcome == .needsReply || outcome == .partial {
+                        Text(t.outcomeLabel)
+                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(outcomeColor(outcome))
+                            .padding(.horizontal, 5).padding(.vertical, 0.5)
+                            .background(Capsule().fill(outcomeColor(outcome).opacity(0.14)))
+                    }
+                }
             }
-            Spacer()
+            Spacer(minLength: 4)
             Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
         }
-        .frame(height: 34)
+        .frame(minHeight: 42)
+        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
         .contextMenu {
             Button("Copy prompt") { copy(t.title) }
@@ -121,22 +146,64 @@ struct HistoryView: View {
     func detail(_ t: TaskRecord) -> some View {
         let scale = max(1, t.steps.map(\.totalMs).max() ?? 1)
         let waited = t.steps.compactMap(\.waitedMs).reduce(0, +)
-        let noteText = t.notes.joined(separator: "\n")
+        let cleanNotes = t.notes.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let noteText = cleanNotes.joined(separator: "\n\n")
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(t.title).font(T.title).foregroundStyle(P.ink).textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(t.displayTitle).font(T.title).foregroundStyle(P.ink)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                     Text(meta(t, waited: waited)).font(T.caption).foregroundStyle(P.ink2).textSelection(.enabled)
                 }
-                if !t.notes.isEmpty {
-                    Text(noteText).font(T.body).foregroundStyle(P.ink2)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
-                        .contextMenu {
-                            Button("Copy note") { copy(noteText) }
+                if t.isLongPrompt {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("PROMPT").font(T.caption).tracking(0.6).foregroundStyle(P.ink3)
+                            Spacer()
+                            Button(promptExpanded ? "Collapse prompt" : "Show full prompt (\(t.title.count) chars)") {
+                                promptExpanded.toggle()
+                            }
+                            .buttonStyle(LinkButton())
                         }
+                        if promptExpanded {
+                            ScrollView(.vertical) {
+                                Text(t.title)
+                                    .font(T.callout).foregroundStyle(P.ink2)
+                                    .lineSpacing(3)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(maxHeight: 220)
+                        } else {
+                            Text(t.title)
+                                .font(T.callout).foregroundStyle(P.ink2)
+                                .lineSpacing(2)
+                                .lineLimit(3)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hairline, lineWidth: 0.5))
+                }
+                if !cleanNotes.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("NOTES & OUTCOME").font(T.caption).tracking(0.6).foregroundStyle(P.ink3)
+                        ForEach(Array(cleanNotes.enumerated()), id: \.offset) { idx, note in
+                            FormattedAnswerView(text: note, accent: outcomeColor(t.outcome), compact: true)
+                            if idx < cleanNotes.count - 1 {
+                                Divider().overlay(P.hairline)
+                            }
+                        }
+                    }
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
+                    .contextMenu {
+                        Button("Copy note") { copy(noteText) }
+                    }
                 }
                 legend
                 VStack(spacing: 0) {
@@ -150,7 +217,7 @@ struct HistoryView: View {
                         state.ask(t.title, replay: true)  // never remembered: the title may be model text
                     }.buttonStyle(SecondaryButton())
                     Button("Copy text") { copy(Self.copyableText(for: t)) }.buttonStyle(SecondaryButton())
-                    if !t.notes.isEmpty {
+                    if !cleanNotes.isEmpty {
                         Button("Copy note") { copy(noteText) }.buttonStyle(SecondaryButton())
                     }
                     Button("Copy log") { copy(Self.copyableLog(for: t)) }.buttonStyle(SecondaryButton())
@@ -203,14 +270,14 @@ struct HistoryView: View {
 
     func actionRow(_ n: Int, _ s: Step, scale: Double) -> some View {
         let values = [s.see, s.send, s.think, s.act, s.app, s.check].map { $0 ?? 0 }
-        let width: Double = 230
+        let width: Double = 210
         return HStack(spacing: 10) {
             Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
-                Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(3).textSelection(.enabled)
-                Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(3).textSelection(.enabled)
+                Text(s.line).font(T.mono).foregroundStyle(P.ink).lineSpacing(2).lineLimit(4).textSelection(.enabled)
+                Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineSpacing(2).lineLimit(4).textSelection(.enabled)
             }
-            .frame(width: 170, alignment: .leading)
+            .frame(width: 230, alignment: .leading)
             Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.canopy : P.cutaway)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 1) {

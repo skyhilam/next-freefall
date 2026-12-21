@@ -205,7 +205,8 @@ def test_drive_consent_omitted_from_planner_hints():
         async with client() as (ws, s):
             await send(ws, "client.state", drive_consent=False, frontmost_app="Notes")
             await asyncio.sleep(0.05)
-            hints = "\n".join(s.brain(planning=False).hints)
+            b = s.brain(planning=False)
+            hints = "\n".join(b.hints + ([b.client_state_hint()] if b.client_state_hint() else []))
             assert "drive_consent" not in hints
             assert "Notes" in hints
 

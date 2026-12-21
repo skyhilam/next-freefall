@@ -1163,12 +1163,29 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         out(f"voice final: {text!r}")
         brain.add_utterance(text)
 
+    def on_stop(text: str) -> None:
+        out(f"voice stop: {text!r}")
+        if hasattr(brain, "interrupt"):
+            brain.interrupt("spoken stop")
+
+    def on_cancel(text: str) -> None:
+        out(f"voice cancel: {text!r}")
+        if hasattr(brain, "interrupt"):
+            brain.interrupt("partial revised to non-command")
+
+    def context_provider() -> dict | None:
+        active = getattr(brain, "task", None)
+        return {"active_task": active} if active else None
+
     pipe = VoicePipeline(
         stt,
         decider,
         partial_every_s=cfg.partial_every_s,
         on_intent=on_intent,
         on_final=on_final,
+        on_cancel=on_cancel,
+        on_stop=on_stop,
+        context_provider=context_provider,
         early=early_enabled(cfg),
     )
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()

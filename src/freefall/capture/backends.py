@@ -145,7 +145,7 @@ class MSSBackend:
         # Capturer thread), so create one per grab instead of sharing it.
         self._mss = mss.MSS
 
-    def grab(self, display: DisplayGeometry, max_edge: int) -> Image.Image:
+    def grab_native(self, display: DisplayGeometry) -> Image.Image:
         region = {
             "left": int(display.x),
             "top": int(display.y),
@@ -159,8 +159,10 @@ class MSSBackend:
         pixels = getattr(shot, "raw", None)
         if pixels is None:
             pixels = shot.bgra
-        img = Image.frombytes("RGB", shot.size, pixels, "raw", "BGRX")
-        return downscale(img, max_edge)
+        return Image.frombytes("RGB", shot.size, pixels, "raw", "BGRX")
+
+    def grab(self, display: DisplayGeometry, max_edge: int) -> Image.Image:
+        return downscale(self.grab_native(display), max_edge)
 
 
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):

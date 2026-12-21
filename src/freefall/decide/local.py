@@ -11,6 +11,7 @@ import unicodedata
 import time
 from typing import Sequence
 
+from ..audio.utterance import clean_transcript, is_incomplete_utterance
 from ..types import Frame
 from .base import Answer, Question
 
@@ -85,7 +86,8 @@ RISKY_I18N_PLAIN = re.compile(
     "भेज|हटा|मिटा|डिलीट|खरीद|भुगतान|सबमिट|जमा करें|पासवर्ड|"
     "लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|ऑर्डर करें|"  # hi
     "发送|删除|购买|付款|支付|发布|转账|提交|登录|登入|密码|退订|取消订阅|下单|移除|清空回收站|清空废纸篓|"
-    "發送|刪除|購買|轉帳|密碼|取消訂閱|"  # zh (simplified, traditional)
+    "發送|刪除|購買|轉帳|密碼|取消訂閱|"
+    "傳送|寄出|發俾|刪咗|del咗|清走|清空垃圾桶|畀錢|俾錢|過數|落單|下單|輸入密碼|退訂|"  # zh/yue
     "送信|送って|削除|購入|支払|投稿|送金|提出|ログイン|サインイン|パスワード|配信停止|購読解除|登録解除|"
     "注文する|注文を確定|注文確定|消去|"  # ja
     "보내|전송|삭제|구매|결제|게시|송금|제출|로그인|비밀번호|암호(?!화)|구독 취소|구독취소|수신 거부|수신거부|"
@@ -103,9 +105,13 @@ IMPERATIVE_I18N_PLAIN = re.compile(
     "افتح|ابحث|اضغط|انقر|اكتب|اعرض|اذهب|أغلق|من فضلك|"  # ar
     "खोलो|खोलें|खोजो|खोजें|क्लिक|लिखो|लिखें|दिखाओ|दिखाएं|कृपया|"  # hi
     "打开|搜索|查找|点击|输入|显示|关闭|"  # zh
+    "打開|開啟|開返|開個|開咗|搜尋|尋找|點擊|輸入|顯示|關閉|查看|看看|切換|返回|捲動|滾動|"
+    "幫我|唔該|麻煩|撳|㩒|搵吓|搵下|幫手|睇吓|睇下|碌落|碌上|拉落|拉上|熄咗|閂咗|閂埋|"
+    "返去|切去|刪咗|del咗|上一頁|下一頁|截圖|"  # zh-Hant / yue
     "開いて|検索|探して|クリック|入力|表示|閉じて|ください|"  # ja
     "열어|검색|찾아|클릭|입력|보여|닫아|주세요"  # ko
 )
+IMPERATIVE_MIXED_CANTONESE = re.compile(r"(?:開|熄|閂|搵|睇|撳|㩒)\s*[A-Za-z0-9]")
 
 
 # Invisible characters an app (or a page) can put inside a word: zero-width
@@ -211,7 +217,12 @@ def risky(text: str) -> bool:
 
 
 def imperative(text: str) -> bool:
-    return bool(IMPERATIVE.search(text) or IMPERATIVE_I18N.search(text) or IMPERATIVE_I18N_PLAIN.search(text))
+    return bool(
+        IMPERATIVE.search(text)
+        or IMPERATIVE_I18N.search(text)
+        or IMPERATIVE_I18N_PLAIN.search(text)
+        or IMPERATIVE_MIXED_CANTONESE.search(text)
+    )
 
 
 def risk_level(text: str, levels: int = 5) -> float:
@@ -236,7 +247,17 @@ class LocalDecider:
             a = Answer(q.name, q.kind, backend=self.name)
             if q.kind == "predicate":
                 if q.name == "addressed_to_agent":
-                    a.probability = 0.85 if imperative(text) else 0.3
+                    if not clean_transcript(text):
+                        a.probability = 0.05
+                    else:
+                        a.probability = 0.85 if imperative(text) else 0.3
+                elif q.name == "intent_complete":
+                    if is_incomplete_utterance(text):
+                        a.probability = 0.2
+                    elif imperative(text):
+                        a.probability = 0.8
+                    else:
+                        a.probability = 0.35
                 elif q.name == "needs_replan":
                     a.probability = 0.1
                 else:

@@ -110,6 +110,7 @@ public struct SessionEvents {
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
+    public var stopped: () -> Void = {}
     public init() {}
 }
 
@@ -133,11 +134,20 @@ public final class ClientSession {
     public private(set) var stopped = false
     private var planning = false
     private var takeoverPending = false
+    private var pointerNackedForCmd: String?
+    private(set) var yieldActive = false
+    private(set) var yieldAcknowledged = false
+    var yieldHeartbeatInterval: Double = 0.4
+    private var lastYieldHeartbeatAt: Double = -Double.infinity
+    /// Injectable high-resolution `inspect` crop provider (tests).
+    var inspectCapture: ((Int, Int, Int, Int, Mapping, @escaping (ScreenCapturer.InspectCrop?) -> Void) -> Void)?
+    /// Upper bound waiting for `SCScreenshotManager` on `inspect`.
+    var inspectTimeoutSeconds: Double = 2.0
     /// Brief window after `sendText` where hand follow-through from clicking
     /// "Run again" or pressing Return does not immediately self-cancel before
     /// any command runs. Execution (`busy`, queued commands, held input), Esc,
     /// and the Stop button always interrupt immediately.
-    var submitTakeoverGraceSeconds: Double = 2.5
+    var submitTakeoverGraceSeconds: Double = 0.6
     private var launchGraceUntil: Double = 0
     var acceptsTakeover: Bool {
         guard config.interruptsOnInput, !takeoverPending, !stopped else { return false }
@@ -185,11 +195,18 @@ public final class ClientSession {
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
+    var lastFocusPID: pid_t?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
     var readingFocus = false
     var stateTimer: Timer?
+    var activationObserver: NSObjectProtocol?
+    var publishStateBeforeSubmit: Bool?
+    var frontmostApp: () -> (name: String?, bundle: String?, pid: pid_t?) = {
+        let a = Apps.frontmost
+        return (a?.localizedName, a?.bundleIdentifier, a?.processIdentifier)
+    }
     /// The brain answered session.created and, for the brain the app
     /// started, proved it holds the owner token. Until then nothing leaves
     /// this client but session.create, and nothing the brain sends runs.
@@ -274,6 +291,7 @@ public final class ClientSession {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
         }
+        c.append("takeover.resume")
         return c
     }
 
@@ -295,9 +313,17 @@ public final class ClientSession {
         if config.inputTap || config.mode == .drive {
             let t = UserInputTap(clock: clock)
             t.tolerance = config.takeoverTolerance
+            t.isSelfPosting = { InjectedInput.shared.posting }
             t.agentBusy = { [weak self] in self?.acceptsTakeover ?? false }
-            t.onDecision = { [weak self] d, _ in
-                DispatchQueue.main.async { self?.userInput(d) }
+            t.observingActivity = { [weak self] in
+                guard let self else { return false }
+                return self.yieldActive && !self.stopped
+            }
+            t.onDecision = { [weak self] d, input in
+                DispatchQueue.main.async { self?.userInput(d, from: input) }
+            }
+            t.onUserActivity = { [weak self] input in
+                DispatchQueue.main.async { self?.noteYieldActivity(input) }
             }
             t.onEscape = { [weak self] in
                 DispatchQueue.main.async { self?.escapePressed() }
@@ -334,6 +360,10 @@ public final class ClientSession {
         halt(nack: nil)
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
+        if let obs = activationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            activationObserver = nil
+        }
         capturing = true  // no more retries
         capturer?.stop()
         // Electron apps and browsers asked for their accessibility tree go
@@ -397,6 +427,13 @@ public final class ClientSession {
             startBlankFrames()
         }
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+        if config.captureEnabled, activationObserver == nil {
+            activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.publishState(force: true)
+            }
+        }
         return true
     }
 
@@ -511,8 +548,14 @@ public final class ClientSession {
 
     public func resumeInput() {
         stopped = false
+        takeoverPending = false
+        yieldActive = false
+        yieldAcknowledged = false
+        lastYieldHeartbeatAt = -Double.infinity
+        pointerNackedForCmd = nil
         tap?.resetKillSwitch()
         tap?.resetMoves()
+        _ = tap?.ensureEnabled()
     }
 
     /// `replay: true` (History's replay) asks the brain to start it as a
@@ -520,6 +563,9 @@ public final class ClientSession {
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
         launchGraceUntil = clock.now() + submitTakeoverGraceSeconds
+        if publishStateBeforeSubmit ?? (config.captureEnabled && brainVerified) {
+            publishState(force: true)
+        }
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
@@ -585,6 +631,10 @@ public final class ClientSession {
             overlay?.model.say(SpeechFallback.notice)
         }
         resumeInput()
+        launchGraceUntil = clock.now() + submitTakeoverGraceSeconds
+        if publishStateBeforeSubmit ?? (config.captureEnabled && brainVerified) {
+            publishState(force: true)
+        }
         send(EventType.inputTextAppend, InputTextAppend(text: text, spoken: true))
     }
 
@@ -598,6 +648,11 @@ public final class ClientSession {
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio() {
         talk.end()
+        resumeInput()
+        launchGraceUntil = clock.now() + submitTakeoverGraceSeconds
+        if publishStateBeforeSubmit ?? (config.captureEnabled && brainVerified) {
+            publishState(force: true)
+        }
         let p = Displays.pointer
         send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
     }
@@ -717,7 +772,9 @@ public final class ClientSession {
         if framesHeld != nil { heldFrames(nil, since: 0) }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
-        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
+        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect, display: f.display.id,
+                       size: (f.width, f.height), region: f.meta.region,
+                       grid: f.grid, gridCols: f.gridCols, gridRows: f.gridRows)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
@@ -843,13 +900,17 @@ public final class ClientSession {
         publishState(force: true)
     }
 
+    static func shouldRefreshStateAfterCommand(queueEmpty: Bool, mayTalk: Bool, stopped: Bool, captureEnabled: Bool) -> Bool {
+        queueEmpty && mayTalk && !stopped && captureEnabled
+    }
+
     func publishState(force: Bool = false) {
         guard mayTalk else { return }
-        let front = Apps.frontmost
+        let front = frontmostApp()
         let p = Displays.pointer
         guard !busy || force else { return }
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
-        let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
+        let frontName = Self.reportedFrontmost(name: front.name, pid: front.pid,
                                                hasTarget: config.isPrivate, targetPID: targetPID)
         // What Space or Return would press, for the brain's safety gate: read
         // only from the app AX may read (the target, else the frontmost app),
@@ -862,26 +923,39 @@ public final class ClientSession {
             readingFocus = true
             let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
             let after = lastRanCmd
+            let focusPID = front.pid
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let f = AXSearch.focus(of: app)
                 DispatchQueue.main.async {
-                    self?.lastFocus = f
-                    self?.lastFocusAfter = after
-                    self?.readingFocus = false
+                    guard let self else { return }
+                    let changed = self.lastFocus?.role != f?.role
+                        || self.lastFocus?.title != f?.title
+                        || self.lastFocus?.context != f?.context
+                        || self.lastFocusPID != focusPID
+                        || self.lastFocusAfter != after
+                    self.lastFocus = f
+                    self.lastFocusPID = focusPID
+                    self.lastFocusAfter = after
+                    self.readingFocus = false
+                    if changed && (self.publishStateBeforeSubmit ?? (self.config.captureEnabled && self.brainVerified)) && self.mayTalk && !self.stopped {
+                        self.publishState()
+                    }
                 }
             }
         }
-        let focus = lastFocus
+        let sameFocusApp = front.pid == lastFocusPID
+        let focus = sameFocusApp ? lastFocus : nil
+        let focusAfter = sameFocusApp ? lastFocusAfter : nil
         var s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
                             axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
-                            focusAfterCmd: lastFocusAfter)
+                            focusAfterCmd: focusAfter)
         // Its bundle id under the same rule, and only while keys go to it:
         // the safety gate lets Return in a text area run only in a short list
         // of editor apps it names.
         s.frontmost_bundle = Self.reportedBundle(
-            Self.reportedFrontmost(name: front?.bundleIdentifier, pid: front?.processIdentifier,
+            Self.reportedFrontmost(name: front.bundle, pid: front.pid,
                                    hasTarget: config.isPrivate, targetPID: targetPID),
-            frontPID: front?.processIdentifier, keysPID: executor.targetPID(at: nil))
+            frontPID: front.pid, keysPID: executor.targetPID(at: nil))
         s.frames_held = framesHeld?.why.rawValue
         s.frames_held_since = framesHeld?.since
         // Only on change, and the pointer only coarsely, to keep traffic low.
@@ -916,15 +990,36 @@ public final class ClientSession {
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
-                if l.label == "Paused" || l.label == "Listening" {
+                if l.label == "Waiting for you", yieldActive, !stopped {
+                    yieldAcknowledged = true
+                    if publishStateBeforeSubmit ?? (config.captureEnabled && brainVerified) {
+                        lastState = nil
+                        publishState(force: true)
+                    }
+                } else if l.label == "Thinking", yieldActive, yieldAcknowledged, !stopped {
                     takeoverPending = false
+                    yieldActive = false
+                    yieldAcknowledged = false
+                    lastYieldHeartbeatAt = -Double.infinity
+                    pointerNackedForCmd = nil
+                    tap?.resetMoves()
+                    if publishStateBeforeSubmit ?? (config.captureEnabled && brainVerified) {
+                        lastState = nil
+                        publishState(force: true)
+                    }
+                } else if l.label == "Paused" || l.label == "Listening" {
+                    takeoverPending = false
+                    yieldActive = false
+                    yieldAcknowledged = false
+                    lastYieldHeartbeatAt = -Double.infinity
+                    pointerNackedForCmd = nil
                     halt(nack: nil)
                 }
                 overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
                 events.label(l)
             }
         case EventType.commands:
-            guard !takeoverPending else { return }  // old commands may still be in flight
+            guard !takeoverPending, !stopped else { return }  // old commands may still be in flight
             if let c = try? env.payload(CommandsEvent.self) {
                 // A command delivered again never runs twice; the brain
                 // already has (or will get) the first run's result.
@@ -946,7 +1041,7 @@ public final class ClientSession {
                 if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety") }  // showError fits it in 40
             }
         case EventType.confirmRequest:
-            guard !takeoverPending else { return }
+            guard !takeoverPending, !stopped else { return }
             if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
         case EventType.inkDraw:
             if let i = try? env.payload(InkDraw.self) { ink(i) }
@@ -1217,6 +1312,7 @@ public final class ClientSession {
     /// Run queued commands one at a time; acknowledge each.
     func pump() {
         guard inFlight == nil, !queue.isEmpty else { return }
+        tap?.resetMoves()
         let cmd = queue.removeFirst()
         inFlight = cmd
         busy = true
@@ -1254,9 +1350,12 @@ public final class ClientSession {
         }
         // inspect posts no input, and the brain cuts its zoom from the turn's
         // own frame: a screen that changed since is not a reason to fail it
-        // (public #938).
-        let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
-        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        // (public #938). When supported, attach a native-resolution ROI crop.
+        if case .inspect(let x, let y, let w, let h) = command {
+            runInspect(cmd, command, x: x, y: y, w: w, h: h, backend: backend, mapping: mapping, ticket: ticket)
+            return
+        }
+        if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
@@ -1327,6 +1426,59 @@ public final class ClientSession {
         }
     }
 
+    func runInspect(_ cmd: WireCommand, _ command: Command, x: Int, y: Int, w: Int, h: Int,
+                    backend: Executor, mapping: Mapping?, ticket: UUID) {
+        work.async { [weak self] in
+            guard let self, self.generation == ticket else { return }
+            let base = backend.execute(command, mapping: mapping)
+            DispatchQueue.main.async {
+                guard self.generation == ticket else { return }
+                guard base.ok, let mapping else {
+                    self.finish(cmd, base)
+                    return
+                }
+                let captureFn: ((Int, Int, Int, Int, Mapping, @escaping (ScreenCapturer.InspectCrop?) -> Void) -> Void)?
+                if let custom = self.inspectCapture {
+                    captureFn = custom
+                } else if let c = self.capturer {
+                    captureFn = { rx, ry, rw, rh, m, done in
+                        c.captureInspectRegion(x: rx, y: ry, w: rw, h: rh, mapping: m, completion: done)
+                    }
+                } else {
+                    captureFn = nil
+                }
+                guard let captureFn else {
+                    self.finish(cmd, base)
+                    return
+                }
+                var done = false
+                var timeoutItem: DispatchWorkItem?
+                let complete: (ScreenCapturer.InspectCrop?) -> Void = { crop in
+                    guard !done else { return }
+                    done = true
+                    timeoutItem?.cancel()
+                    guard self.generation == ticket else { return }
+                    var out = base
+                    if let crop {
+                        out.observedExtra["inspect"] = .object([
+                            "jpeg": .string(crop.jpeg.base64EncodedString()),
+                            "width": .number(Double(crop.width)),
+                            "height": .number(Double(crop.height)),
+                        ])
+                        if out.via == "noop" { out.via = "high-res-inspect" }
+                    }
+                    self.finish(cmd, out)
+                }
+                let item = DispatchWorkItem { complete(nil) }
+                timeoutItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.inspectTimeoutSeconds, execute: item)
+                captureFn(x, y, w, h, mapping) { crop in
+                    DispatchQueue.main.async { complete(crop) }
+                }
+            }
+        }
+    }
+
     func commandResult(_ cmd: WireCommand, _ out: ExecOutcome) -> CommandResult {
         var obs = out.observedJSON
         if case .object(var o) = obs, !out.planned.isEmpty, config.mode == .dryRun {
@@ -1339,6 +1491,7 @@ public final class ClientSession {
     func finish(_ cmd: WireCommand, _ out: ExecOutcome) {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
         inFlight = nil
+        pointerNackedForCmd = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
@@ -1350,6 +1503,9 @@ public final class ClientSession {
             if let o = overlay { o.model.showError(o.visibleToCapture ? "Blocked by another app" : note) }
         }
         events.commandDone(cmd, out)
+        if Self.shouldRefreshStateAfterCommand(queueEmpty: queue.isEmpty, mayTalk: mayTalk, stopped: stopped, captureEnabled: config.captureEnabled) {
+            publishState(force: true)
+        }
         if !queue.isEmpty {
             DispatchQueue.main.async { [weak self] in self?.pump() }
         }
@@ -1357,32 +1513,158 @@ public final class ClientSession {
 
     // MARK: - Stop paths
 
-    func userInput(_ d: InputArbiter.Decision) {
+    /// Map an observed user input event to the narrowest matching NACK scope.
+    static func nackScope(for input: ObservedInput?) -> NackScope {
+        guard let input else { return .userInput }
+        switch input.kind {
+        case .mouseDown, .mouseMove, .mouseDrag, .scroll:
+            return .pointer
+        case .keyDown, .flagsChanged:
+            return .keyboard
+        case .keyUp, .mouseUp:
+            return .userInput
+        }
+    }
+
+    /// True when `line` moves, clicks, drags, scrolls, holds/releases a mouse
+    /// button, or presses an element (which may fall back to clicking). Unknown
+    /// lines fail safe as pointer commands.
+    static func isPointerCommand(_ line: String) -> Bool {
+        guard let cmd = CommandParser.parse(line)?.command else { return true }
+        switch cmd {
+        case .move, .click, .double, .drag, .scroll, .holdMouse, .releaseMouse, .pressElement:
+            return true
+        case .type, .press, .hold, .release, .wait, .inspect, .say, .done, .note,
+             .taskAdd, .taskActivate, .taskDone, .open, .copyRegion, .pointAt, .pointElement,
+             .draw, .clearInk, .typeElement, .focusElement:
+            return false
+        }
+    }
+
+    /// Active commands whose progress is unaffected by a pointer-only takeover.
+    /// `wait` and `inspect` are NOT preserved so pointer movement/clicks still
+    /// cancel a wait and enter recoverable yield promptly.
+    static func isKeyboardInFlightCommand(_ line: String) -> Bool {
+        guard let cmd = CommandParser.parse(line)?.command else { return false }
+        switch cmd {
+        case .type, .press, .hold, .release, .typeElement, .focusElement:
+            return true
+        case .move, .click, .double, .drag, .scroll, .holdMouse, .releaseMouse, .pressElement,
+             .wait, .inspect, .say, .done, .note, .taskAdd, .taskActivate, .taskDone,
+             .open, .copyRegion, .pointAt, .pointElement, .draw, .clearInk:
+            return false
+        }
+    }
+
+    func noteYieldActivity(_ input: ObservedInput) {
+        guard yieldActive, !stopped, config.interruptsOnInput else { return }
+        let now = clock.now()
+        guard now - lastYieldHeartbeatAt >= yieldHeartbeatInterval else { return }
+        lastYieldHeartbeatAt = now
+        let scope = Self.nackScope(for: input)
+        send(EventType.inputNack, InputNack(scope: scope, cmdIDs: [], released: []))
+        events.log("yield activity heartbeat scope=\(scope.rawValue)")
+    }
+
+    func userInput(_ d: InputArbiter.Decision, from input: ObservedInput? = nil) {
         switch d {
         case .ignore: return
-        case .interrupt: halt(nack: .userInput)
+        case .interrupt: halt(nack: Self.nackScope(for: input))
         case .killAll:
             halt(nack: .escape)
             stopped = true
             overlay?.model.set(state: .paused, text: "Stopped")
+            events.stopped()
         }
     }
 
     public func userStop() {
         stopped = true
         halt(nack: .escape)
+        overlay?.model.set(state: .paused, text: "Stopped")
+        events.stopped()
+    }
+
+    public func stopAll() {
+        stopped = true
+        halt(nack: .all)
+        overlay?.model.set(state: .paused, text: "Stopped")
+        events.stopped()
     }
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
-        let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
+        if scope == .pointer {
+            let active = inFlight
+            let inFlightIsUnaffectedKeyboard = active.map { Self.isKeyboardInFlightCommand($0.line) } ?? false
+            let mouseHeld = work.sync { simulation.held.button != nil || executor.held.button != nil }
+            if inFlightIsUnaffectedKeyboard && !mouseHeld {
+                if let idx = queue.firstIndex(where: { Self.isPointerCommand($0.line) }) {
+                    let dropped = Array(queue[idx...])
+                    queue.removeSubrange(idx...)
+                    let ids = dropped.map(\.cmd_id)
+                    pointerNackedForCmd = active?.cmd_id
+                    overlay?.model.cancelPreview()
+                    send(EventType.inputNack, InputNack(scope: .pointer, cmdIDs: ids, released: []))
+                    events.log("nack \(NackScope.pointer.rawValue) cmds=\(ids) released=[]")
+                    return
+                }
+                if pointerNackedForCmd == active?.cmd_id { return }
+                pointerNackedForCmd = active?.cmd_id
+                send(EventType.inputNack, InputNack(scope: .pointer, cmdIDs: [], released: []))
+                events.log("nack \(NackScope.pointer.rawValue) cmds=[] released=[]")
+                return
+            }
+            let hadConfirm = overlay?.model.confirm != nil
+            let interruptPlan = config.interruptsOnInput && planning && !takeoverPending
+            launchGraceUntil = 0
+            planning = false
+            pointerNackedForCmd = nil
+            overlay?.model.cancelPreview()
+            if hadConfirm { overlay?.model.answerConfirm(false) }
+            let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
+            queue.removeAll()
+            insertPending = false
+            inFlight = nil
+            busy = false
+            generation = UUID()
+            let released = work.sync {
+                let sim = simulation.releaseMouseOnly()
+                let exec = executor.releaseMouseOnly()
+                return exec + sim.filter { !exec.contains($0) }
+            }
+            if interruptPlan || !ids.isEmpty || !released.isEmpty {
+                takeoverPending = true
+                yieldActive = !stopped && !hadConfirm && config.interruptsOnInput
+                yieldAcknowledged = false
+                lastYieldHeartbeatAt = clock.now()
+                send(EventType.inputNack, InputNack(scope: .pointer, cmdIDs: ids, released: released))
+                events.log("nack \(NackScope.pointer.rawValue) cmds=\(ids) released=\(released)")
+            }
+            return
+        }
+        let isTakeover = scope == .userInput || scope == .keyboard
+        let isHardStop = scope == .escape || scope == .all || scope == .permission
+        let hadConfirm = overlay?.model.confirm != nil
+        let interruptPlan = isTakeover && config.interruptsOnInput && planning && !takeoverPending
         launchGraceUntil = 0
         planning = false
+        pointerNackedForCmd = nil
+        if isHardStop || scope == nil {
+            yieldActive = false
+            yieldAcknowledged = false
+            lastYieldHeartbeatAt = -Double.infinity
+        }
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
+        if scope != nil {
+            if hadConfirm { overlay?.model.answerConfirm(false) }
+        } else if stopped {
+            overlay?.model.confirm = nil
+        }
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         insertPending = false
-        if scope == .escape {
+        if scope == .escape || scope == .all {
             voice.flush()
             escapePressed()
         }
@@ -1390,12 +1672,18 @@ public final class ClientSession {
         busy = false
         generation = UUID()
         let released = work.sync {
-            simulation.releaseAll()
-            return executor.releaseAll()
+            let sim = simulation.releaseAll()
+            let exec = executor.releaseAll()
+            return exec + sim.filter { !exec.contains($0) }
         }
         guard let scope else { return }
-        if interruptPlan || !ids.isEmpty || scope == .escape || !released.isEmpty {
-            if scope == .userInput { takeoverPending = true }
+        if interruptPlan || !ids.isEmpty || isHardStop || !released.isEmpty {
+            if isTakeover {
+                takeoverPending = true
+                yieldActive = !stopped && !hadConfirm && config.interruptsOnInput
+                yieldAcknowledged = false
+                lastYieldHeartbeatAt = clock.now()
+            }
             send(EventType.inputNack, InputNack(scope: scope, cmdIDs: ids, released: released))
             events.log("nack \(scope.rawValue) cmds=\(ids) released=\(released)")
         }

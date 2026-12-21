@@ -49,7 +49,13 @@ MAX_PAGES = 10
 
 # Words that make a phrase a task for the model rather than an instant command.
 _TASKY = re.compile(
-    r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I
+    r"\b(and|then|in|into|on|onto|to|with|without|for|from|at|about|after|before|until|so|that|which|if|don['’]?t|never|instead)\b|[,;:!?，；：！？、]",
+    re.I,
+)
+_CJK_CHAR = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_CJK_TASKY = re.compile(
+    r"(?:不要|唔好|唔使|唔洗|唔要|別|勿|然後|跟住|再|同埋|或者|定係|如果|但係|不過|"
+    r"只(?:要|睇|讀|查|改|打|輸入)|淨係|剩係|回覆|幫我|睇吓|睇下|搵|寫|輸入|執行|跑|切去|打開|開啟)"
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
@@ -279,7 +285,7 @@ def match(
             # Unquoted: literal text only when it does not read like a task
             # ("type a reply to Anna" goes to the model; quote it to type it).
             body = rest
-            if _ARTICLE.match(body) or _TASKY.search(body):
+            if _ARTICLE.match(body) or _TASKY.search(body) or _CJK_TASKY.search(body):
                 return None
         if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
             return None
@@ -296,6 +302,8 @@ def match(
             or not _OPEN_NAME.match(name)
             or _ARTICLE.match(name)
             or _TASKY.search(name)
+            or _CJK_TASKY.search(name)
+            or (" " in name and re.search(r"[A-Za-z]", name) and _CJK_CHAR.search(name))
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None

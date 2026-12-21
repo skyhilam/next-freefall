@@ -23,8 +23,8 @@ import Testing
     let limit: CGFloat = 937  // CommandBox.maxHeight on a 1920x1080 display with the Dock
     let host = PopoverView(state: state, maximumHeight: limit).makeController()
     // AppKit places the popover from this size, before the first window layout.
-    #expect(host.preferredContentSize.width == 360)
-    #expect(host.view.frame.width == 360)
+    #expect(host.preferredContentSize.width == PopoverView.popoverWidth)
+    #expect(host.view.frame.width == PopoverView.popoverWidth)
     let window = NSWindow(contentViewController: host)
     defer { window.orderOut(nil) }
 
@@ -40,7 +40,7 @@ import Testing
     func settle(overflow: Bool) async throws -> CGSize {
         for _ in 0..<200 {
             host.view.layoutSubtreeIfNeeded()
-            let size = host.sizeThatFits(in: CGSize(width: 360, height: limit))
+            let size = host.sizeThatFits(in: CGSize(width: PopoverView.popoverWidth, height: limit))
             if let scroll = scrollView(in: host.view), let doc = scroll.documentView,
                scroll.contentSize.height > 0, doc.frame.height >= scroll.contentSize.height,
                (doc.frame.height > scroll.contentSize.height) == overflow,
@@ -50,11 +50,11 @@ import Testing
             try await Task.sleep(for: .milliseconds(10))
         }
         Issue.record("the command box did not settle with overflow = \(overflow)")
-        return host.sizeThatFits(in: CGSize(width: 360, height: limit))
+        return host.sizeThatFits(in: CGSize(width: PopoverView.popoverWidth, height: limit))
     }
 
     let idle = try await settle(overflow: false)
-    #expect(idle.width == 360 && idle.height < limit)
+    #expect(idle.width == PopoverView.popoverWidth && idle.height < limit)
     var task = TaskRecord(id: "1", title: "Test", state: "active", started: Date(), mode: "background")
     task.steps = (1...60).map { Step(id: String($0), line: "test", text: "Step \($0)", status: .done) }
     state.tasks = [task]

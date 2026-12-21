@@ -83,7 +83,7 @@ enum Shots {
         s.chatgptSignIn = .missing  // and the Codex CLI is never run for a shot
         s.status = .connected
         s.label = .waiting
-        s.mode = .background
+        s.mode = .drive
         let now = Date()
         func step(_ id: String, _ line: String, _ text: String, _ st: Step.Status, _ c: [Double], waited: Double? = nil) -> Step {
             var x = Step(id: id, line: line, text: text, status: st)

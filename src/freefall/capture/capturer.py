@@ -10,7 +10,7 @@ from PIL import Image
 
 from ..clock import SessionClock
 from ..types import DisplayGeometry, Frame
-from .gate import ChangeGate, encode_jpeg
+from .gate import ChangeGate, encode_jpeg, fit_size
 from .ring import FrameRing
 
 
@@ -101,6 +101,48 @@ class Capturer:
             self._thread = threading.Thread(target=self._run, name="freefall-capture", daemon=True)
             self._thread.start()
         return self
+
+    def grab_region(self, frame: Frame, box: tuple[int, int, int, int]) -> Frame | None:
+        """Capture `box` (frame pixel bounds) at native resolution when supported."""
+        left, top, right, bottom = box
+        if right <= left or bottom <= top or frame.width <= 0 or frame.height <= 0:
+            return None
+        if frame.display is None:
+            return None
+        try:
+            native_region = getattr(self.backend, "grab_region", None)
+            if callable(native_region):
+                out = native_region(frame.display, box, frame)
+                if isinstance(out, Frame):
+                    out.meta.setdefault("inspect_source", "high_res")
+                    return out
+            grab_native = getattr(self.backend, "grab_native", None)
+            if not callable(grab_native):
+                return None
+            full: Image.Image = grab_native(frame.display)
+            if full.width <= frame.width and full.height <= frame.height:
+                return None
+            sx = full.width / frame.width
+            sy = full.height / frame.height
+            nl = max(0, min(full.width - 1, int(left * sx)))
+            nt = max(0, min(full.height - 1, int(top * sy)))
+            nr = max(nl + 1, min(full.width, int(round(right * sx))))
+            nb = max(nt + 1, min(full.height, int(round(bottom * sy))))
+            crop = full.crop((nl, nt, nr, nb))
+            target_size = fit_size(crop.width, crop.height, 1280)
+            if target_size != crop.size:
+                crop = crop.resize(target_size, Image.Resampling.LANCZOS)
+            return Frame(
+                jpeg=encode_jpeg(crop, 95),
+                width=crop.width,
+                height=crop.height,
+                t=frame.t,
+                display=frame.display,
+                label=f"inspect {box}",
+                meta={"inspect_source": "high_res", "native_box": [nl, nt, nr, nb]},
+            )
+        except Exception:
+            return None
 
     def stop(self) -> None:
         self._stop.set()

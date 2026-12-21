@@ -93,6 +93,39 @@ import Testing
         #expect(e.map { $0.text?.utf16.count ?? 0 } == [20, 2])
     }
 
+    @Test func typeSplitsNewlinesTabsAndUnicodeAcross20UnitChunks() throws {
+        var held = HeldState()
+        // Case 1: leading newline (18 chars total, previously dropped in TextEdit)
+        let e1 = try EventPlanner.plan(.type(text: "\nYIELD RESUME TEST"), mapping: nil, held: &held)
+        #expect(e1.map(\.kind) == [.keyDown, .keyUp, .unicode])
+        #expect(e1[0].key == "return" && e1[1].key == "return" && e1[2].text == "YIELD RESUME TEST")
+
+        // Case 2: leading newline + 22 ASCII chars (previously left only "EAR")
+        let e2 = try EventPlanner.plan(.type(text: "\nSTOP SHOULD NOT APPEAR"), mapping: nil, held: &held)
+        #expect(e2.map(\.kind) == [.keyDown, .keyUp, .unicode, .unicode])
+        #expect(e2[0].key == "return" && e2[2].text == "STOP SHOULD NOT APPE" && e2[3].text == "AR")
+
+        // Case 3: empty line between paragraphs -> two return taps
+        let e3 = try EventPlanner.plan(.type(text: "L1\n\nL3"), mapping: nil, held: &held)
+        #expect(e3.map(\.kind) == [.unicode, .keyDown, .keyUp, .keyDown, .keyUp, .unicode])
+        #expect(e3[0].text == "L1" && e3[5].text == "L3")
+
+        // Case 4: CRLF collapses to ONE return tap
+        let e4 = try EventPlanner.plan(.type(text: "A\r\nB"), mapping: nil, held: &held)
+        #expect(e4.map(\.kind) == [.unicode, .keyDown, .keyUp, .unicode])
+        #expect(e4[1].key == "return" && e4[3].text == "B")
+
+        // Case 5: Tab becomes tab keyDown/keyUp
+        let e5 = try EventPlanner.plan(.type(text: "a\tb"), mapping: nil, held: &held)
+        #expect(e5.map(\.kind) == [.unicode, .keyDown, .keyUp, .unicode])
+        #expect(e5[1].key == "tab")
+
+        // Case 6: exact 20-unit boundary followed by newline + CJK + emoji surrogate pair
+        let e6 = try EventPlanner.plan(.type(text: String(repeating: "x", count: 20) + "\n中文第三行✨\u{1F600}"), mapping: nil, held: &held)
+        #expect(e6.map(\.kind) == [.unicode, .keyDown, .keyUp, .unicode])
+        #expect(e6[0].text?.utf16.count == 20 && e6[1].key == "return" && e6[3].text == "中文第三行✨\u{1F600}")
+    }
+
     @Test func scrollDirection() throws {
         var held = HeldState()
         let m = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))

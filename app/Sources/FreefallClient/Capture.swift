@@ -24,6 +24,10 @@ public struct CapturedFrame: Sendable {
     /// When ScreenCaptureKit captured the pixels (session clock, at most `ts`);
     /// nil when unknown, e.g. the gray placeholder frame.
     public var captured: Double?
+    /// Local-only luma grid for target-area freshness checks (never serialized in `meta`).
+    public var grid: [UInt8]?
+    public var gridCols: Int = 0
+    public var gridRows: Int = 0
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
@@ -624,7 +628,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let changed = gate.feed(grid, width: w, height: h)
         if changed != nil || clock.now() - lastSent >= options.heartbeat {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
-            emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured)
+            emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured,
+                 grid: grid, gridCols: FrameGate.cols, gridRows: FrameGate.rows)
         }
     }
 
@@ -633,7 +638,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], area: area, captured: captured)
     }
 
-    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, captured: Double? = nil) {
+    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, captured: Double? = nil,
+              grid: [UInt8]? = nil, gridCols: Int = 0, gridRows: Int = 0) {
         guard !stopped else { return }
         let jpeg: Data?
         var windows: Int?
@@ -656,7 +662,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
         }
         guard let jpeg, !stopped else { return }
-        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
+        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured,
+             grid: grid, gridCols: gridCols, gridRows: gridRows)
     }
 
     /// True while the bound process still runs under its pid. Once it exits
@@ -719,13 +726,197 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return out
     }
 
-    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil) {
+    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil,
+              grid: [UInt8]? = nil, gridCols: Int = 0, gridRows: Int = 0) {
         seq &+= 1
         let ts = clock.now()
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows, captured: captured))
+                              cropped: area != fullDisplay, windows: windows, captured: captured,
+                              grid: grid, gridCols: gridCols, gridRows: gridRows))
+    }
+
+    /// A native-resolution ROI crop captured for `inspect X Y W H`.
+    public struct InspectCrop: Sendable, Equatable {
+        public var jpeg: Data
+        public var width: Int
+        public var height: Int
+
+        public init(jpeg: Data, width: Int, height: Int) {
+            self.jpeg = jpeg
+            self.width = width
+            self.height = height
+        }
+    }
+
+    public static let maxInspectEdge = 4096
+    public static let maxInspectPixels = 16_000_000
+    public static let maxInspectBytes = 4 * 1024 * 1024
+    public static let inspectJPEGQuality = 0.92
+
+    /// Compute the ScreenCaptureKit configuration and global-point area for a
+    /// native-resolution `inspect X Y W H` crop against `mapping`.
+    public static func inspectPlan(
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        mapping: Mapping,
+        fullDisplay: DisplayGeometry
+    ) -> (config: SCStreamConfiguration, area: DisplayGeometry)? {
+        guard w >= 2, h >= 2,
+              mapping.shotW > 0, mapping.shotH > 0,
+              mapping.display.widthPt > 0, mapping.display.heightPt > 0,
+              mapping.display.id == fullDisplay.id else { return nil }
+        let x0 = max(0, x)
+        let y0 = max(0, y)
+        let x1 = min(mapping.shotW, x + w)
+        let y1 = min(mapping.shotH, y + h)
+        let cw = x1 - x0
+        let ch = y1 - y0
+        guard cw >= 2, ch >= 2 else { return nil }
+
+        let sx = mapping.display.widthPt / Double(mapping.shotW)
+        let sy = mapping.display.heightPt / Double(mapping.shotH)
+        let rawRect = CGRect(
+            x: mapping.display.x + Double(x0) * sx,
+            y: mapping.display.y + Double(y0) * sy,
+            width: Double(cw) * sx,
+            height: Double(ch) * sy
+        )
+        let displayBounds = CGRect(
+            x: fullDisplay.x,
+            y: fullDisplay.y,
+            width: fullDisplay.widthPt,
+            height: fullDisplay.heightPt
+        )
+        let rect = rawRect.intersection(displayBounds)
+        guard !rect.isNull, rect.width >= 1.0, rect.height >= 1.0 else { return nil }
+
+        let scale = max(1.0, mapping.display.scale)
+        var pxW = max(2.0, (rect.width * scale).rounded())
+        var pxH = max(2.0, (rect.height * scale).rounded())
+        let edgeFactor = min(1.0, Double(maxInspectEdge) / max(pxW, pxH))
+        pxW *= edgeFactor
+        pxH *= edgeFactor
+        if pxW * pxH > Double(maxInspectPixels) {
+            let areaFactor = sqrt(Double(maxInspectPixels) / (pxW * pxH))
+            pxW *= areaFactor
+            pxH *= areaFactor
+        }
+        let outW = max(2, min(maxInspectEdge, Int(pxW.rounded(.down))))
+        let outH = max(2, min(maxInspectEdge, Int(pxH.rounded(.down))))
+
+        let cfg = SCStreamConfiguration()
+        cfg.sourceRect = CGRect(
+            x: rect.minX - fullDisplay.x,
+            y: rect.minY - fullDisplay.y,
+            width: rect.width,
+            height: rect.height
+        )
+        cfg.width = outW
+        cfg.height = outH
+        cfg.pixelFormat = kCVPixelFormatType_32BGRA
+        cfg.showsCursor = true
+        let area = DisplayGeometry(
+            id: fullDisplay.id,
+            x: rect.minX,
+            y: rect.minY,
+            widthPt: rect.width,
+            heightPt: rect.height,
+            scale: scale
+        )
+        return (cfg, area)
+    }
+
+    /// Capture a native-resolution ROI crop for `inspect X Y W H` through the
+    /// same filter, password-field redaction, hold gate, and Private-mode
+    /// window masking as ordinary stream frames.
+    public func captureInspectRegion(
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        mapping: Mapping,
+        completion: @escaping (InspectCrop?) -> Void
+    ) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped, !self.regionPending, self.movingTo == nil,
+                  let plan = Self.inspectPlan(x: x, y: y, w: w, h: h, mapping: mapping, fullDisplay: self.fullDisplay)
+            else {
+                completion(nil)
+                return
+            }
+            let generation = self.filterGeneration
+            self.snapshot(plan.config) { [weak self] pb in
+                guard let self else {
+                    completion(nil)
+                    return
+                }
+                self.queue.async {
+                    guard let pb, !self.stopped, !self.regionPending, self.movingTo == nil,
+                          self.filterGeneration == generation else {
+                        completion(nil)
+                        return
+                    }
+                    let bufW = CVPixelBufferGetWidth(pb)
+                    let bufH = CVPixelBufferGetHeight(pb)
+                    guard bufW >= 1, bufH >= 1,
+                          bufW <= Self.maxInspectEdge, bufH <= Self.maxInspectEdge,
+                          bufW * bufH <= Self.maxInspectPixels else {
+                        completion(nil)
+                        return
+                    }
+                    let jpeg: Data?
+                    if self.options.guardsFrames {
+                        guard let id = self.bound, self.boundAlive(id),
+                              let fields = self.maskFields(.app(id.pid)) else {
+                            completion(nil)
+                            return
+                        }
+                        let image = Self.redacted(
+                            CIImage(cvPixelBuffer: pb),
+                            fields: fields,
+                            width: bufW,
+                            height: bufH,
+                            area: plan.area
+                        )
+                        guard let out = Self.maskedJPEG(
+                            image,
+                            windows: self.appWindows(id.pid),
+                            width: bufW,
+                            height: bufH,
+                            area: plan.area,
+                            quality: Self.inspectJPEGQuality,
+                            context: self.ci
+                        ), self.boundAlive(id) else {
+                            completion(nil)
+                            return
+                        }
+                        jpeg = out.jpeg
+                    } else {
+                        guard let fields = self.maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else {
+                            completion(nil)
+                            return
+                        }
+                        let image = Self.redacted(
+                            CIImage(cvPixelBuffer: pb),
+                            fields: fields,
+                            width: bufW,
+                            height: bufH,
+                            area: plan.area
+                        )
+                        jpeg = Self.jpeg(image, quality: Self.inspectJPEGQuality, context: self.ci)
+                    }
+                    guard let jpeg, !self.stopped, jpeg.count <= Self.maxInspectBytes else {
+                        completion(nil)
+                        return
+                    }
+                    completion(InspectCrop(jpeg: jpeg, width: bufW, height: bufH))
+                }
+            }
+        }
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

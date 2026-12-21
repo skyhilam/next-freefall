@@ -156,9 +156,25 @@ public enum SystemShortcuts {
         (enabled ?? []).filter { ($0["InputSourceKind"] as? String) != "Non Keyboard Input Method" }.count
     }
 
-    /// True when macOS acts on `s` itself: it switches the input source.
+    /// Explicit Spotlight shortcuts (64 = Spotlight, 65 = Finder Search) from
+    /// `AppleSymbolicHotKeys` when present and enabled. Absent entries return [].
+    public static func spotlightShortcuts(symbolicHotKeys: [String: Any]?) -> [Shortcut] {
+        guard let table = symbolicHotKeys else { return [] }
+        var out: [Shortcut] = []
+        for id in ["64", "65"] {
+            guard let entry = table[id] as? [String: Any],
+                  (entry["enabled"] as? NSNumber)?.boolValue ?? false else { continue }
+            let parameters = ((entry["value"] as? [String: Any])?["parameters"] as? [NSNumber]) ?? []
+            guard parameters.count >= 3, let key = UInt16(exactly: parameters[1].intValue) else { continue }
+            out.append(Shortcut(keyCode: key, modifiers: Shortcut.modifiers(fromFlags: parameters[2].uint64Value)))
+        }
+        return out
+    }
+
+    /// True when macOS acts on `s` itself: switching input source or Spotlight.
     public static func holds(_ s: Shortcut, symbolicHotKeys: [String: Any]?, keyboardSources: Int) -> Bool {
-        keyboardSources > 1 && inputSourceShortcuts(symbolicHotKeys: symbolicHotKeys).contains(s)
+        (keyboardSources > 1 && inputSourceShortcuts(symbolicHotKeys: symbolicHotKeys).contains(s))
+            || spotlightShortcuts(symbolicHotKeys: symbolicHotKeys).contains(s)
     }
 
     /// The talk shortcut for a user who never picked one: ⌃Space, or ⌃⇧Space
@@ -173,9 +189,26 @@ public enum SystemShortcuts {
         "Your talk shortcut is now \(new.display). macOS uses \(old.display) to switch the keyboard input source on this Mac. Change it in Settings > Shortcuts."
     }
 
+    /// Context-aware move notice that names Spotlight when Spotlight holds `old`.
+    public static func movedNote(from old: Shortcut = Shortcut.defaultTalk, to new: Shortcut = fallbackTalk,
+                                 symbolicHotKeys: [String: Any]?, keyboardSources: Int) -> String {
+        if spotlightShortcuts(symbolicHotKeys: symbolicHotKeys).contains(old) {
+            return "Your talk shortcut is now \(new.display). macOS uses \(old.display) for Spotlight on this Mac. Change it in Settings > Shortcuts."
+        }
+        return movedNote(from: old, to: new)
+    }
+
     /// Shown in Settings > Shortcuts and the popover when the chosen shortcut is one macOS holds.
     public static func note(_ s: Shortcut) -> String {
         "\(s.display) also switches the keyboard input source on this Mac. Pick another shortcut, for example \(fallbackTalk.display)."
+    }
+
+    /// Context-aware conflict note that names Spotlight when Spotlight holds `s`.
+    public static func note(_ s: Shortcut, symbolicHotKeys: [String: Any]?, keyboardSources: Int) -> String {
+        if spotlightShortcuts(symbolicHotKeys: symbolicHotKeys).contains(s) {
+            return "\(s.display) is used by Spotlight on this Mac. Pick another shortcut, for example \(fallbackTalk.display)."
+        }
+        return note(s)
     }
 }
 

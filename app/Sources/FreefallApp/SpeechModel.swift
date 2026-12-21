@@ -116,7 +116,14 @@ final class SpeechModels: ObservableObject {
 /// Settings > Voice: who turns speech into text.
 struct SpeechRecognitionSection: View {
     @ObservedObject var state: AppState
-    @StateObject private var models = SpeechModels()
+    @StateObject private var models: SpeechModels
+    private let autoRefresh: Bool
+
+    init(state: AppState, makeModels: @escaping () -> SpeechModels = { SpeechModels() }, autoRefresh: Bool = true) {
+        self.state = state
+        _models = StateObject(wrappedValue: makeModels())
+        self.autoRefresh = autoRefresh
+    }
 
     var body: some View {
         Section(header: FormHeader("Speech recognition")) {
@@ -128,7 +135,7 @@ struct SpeechRecognitionSection: View {
             }
             Text(note).font(T.callout).foregroundStyle(P.ink2)
         }
-        .onAppear { models.refresh() }
+        .onAppear { if autoRefresh { models.refresh() } }
         Section(header: FormHeader("Models on this Mac")) {
             if models.available {
                 if models.needsRuntime {

@@ -58,7 +58,8 @@ func onboardingState() -> AppState {
 /// Renders one screen and returns what it gave VoiceOver. Yields the main
 /// actor first, so tests in other suites waiting on the main queue keep running.
 @MainActor
-func spoken(_ step: OnboardingStep, _ state: AppState) async -> [OBAccessibilityLog.Entry] {
+func spoken(_ step: OnboardingStep, _ state: AppState,
+            previewGrants: [Bool] = [true, false, false]) async -> [OBAccessibilityLog.Entry] {
     try? await Task.sleep(nanoseconds: 2_000_000)
     _ = NSApplication.shared
     OBAccessibilityLog.entries = []
@@ -66,7 +67,7 @@ func spoken(_ step: OnboardingStep, _ state: AppState) async -> [OBAccessibility
     defer { OBAccessibilityLog.recording = false }
     var install = SpeechInstall()  // no brain is asked in tests
     for m in LocalSpeechModel.all { install.status(line: "\(m.id) missing") }
-    let r = ImageRenderer(content: OnboardingView(state: state, flow: .walked(to: step), previewGrants: [true, false, false],
+    let r = ImageRenderer(content: OnboardingView(state: state, flow: .walked(to: step), previewGrants: previewGrants,
                                                   speechPreview: install)
         .environment(\.onboardingStatic, true))
     r.scale = 0.25  // only the view bodies matter here, not the pixels
@@ -81,13 +82,13 @@ let expectedLabels: [OnboardingStep: [String]] = [
              "Configure manually", "Just looking? Use the Demo model", "Skip", "Continue"],
     .share: ["Step 1 of 3: Agent, what is sent", "What is sent, and to whom", "Freefall sends your screen",
              "Share: Whole screen", "Share: Private mode: one app", "Back", "I understand"],
-    .permissions: ["Step 2 of 3: Permissions", "Let Freefall see, hear and act", "Accessibility: ", "Screen Recording: ",
+    .permissions: ["Step 2 of 3: Permissions", "Let Freefall see, hear and act", "\(ControlPermission.name()): ", "Screen Recording: ",
                    "Microphone: ", "Back", "Continue"],
     .voice: ["Step 3 of 3: Voice", "Talk to it", "to talk, in any app", "Speech to text", "Download Parakeet v3",
              "Cloud speech to text", "Also speak replies", "Reply voice: On this Mac", "Reply voice: OpenAI",
              "Play a test reply", "Skip", "Continue"],
-    .practice: ["Practice, optional", "Try it safely", "Show me", "Practice: ", "on your screen", "Mode: Background",
-                "Mode: Guide", "Press Escape twice to stop everything", "asks first", "to open Freefall from any app",
+    .practice: ["Practice, optional", "Try it safely", "Show me", "Practice: ", "on your screen",
+                "Move your mouse or press Escape twice to stop everything", "asks first", "to open Freefall from any app",
                 "Open Freefall at login", "Remember my recent tasks", "Back", "Done"],
 ]
 
@@ -143,4 +144,36 @@ let expectedLabels: [OnboardingStep: [String]] = [
     labels = await spoken(.agent, state).map(\.label)
     #expect(labels.contains("Add Anthropic key"))
     #expect(!labels.contains { $0.hasPrefix("Use Claude") })
+}
+
+@MainActor
+@Test func permissionsVoiceOverLabelsFollowControlPermissionName() async {
+    let state = onboardingState()
+    let expected = ControlPermission.name()
+    let stale = expected == ControlPermission.overrideName ? "Accessibility" : ControlPermission.overrideName
+
+    let granted = await spoken(.permissions, state, previewGrants: [true, false, false])
+    let grantedLabels = granted.map(\.label)
+    #expect(grantedLabels.contains("\(expected): allowed"))
+    #expect(!grantedLabels.contains("\(expected): not allowed yet"))
+    #expect(!grantedLabels.contains { $0.hasPrefix("\(stale): ") })
+
+    let missing = await spoken(.permissions, state, previewGrants: [false, false, false])
+    let missingLabels = missing.map(\.label)
+    #expect(missingLabels.contains("\(expected): not allowed yet"))
+    #expect(!missingLabels.contains("\(expected): allowed"))
+    #expect(!missingLabels.contains { $0.hasPrefix("\(stale): ") })
+    let openControl = missing.first { $0.control && $0.label == "Open System Settings for \(expected)" }
+    #expect(openControl != nil)
+    if let openControl {
+        #expect((openControl.hint ?? "").contains(expected))
+    }
+}
+
+@MainActor
+@Test func practicePageDoesNotExposeLegacyModePicker() async {
+    let state = onboardingState()
+    let labels = await spoken(.practice, state).map(\.label)
+    #expect(!labels.contains { $0.contains("Mode: Background") })
+    #expect(!labels.contains { $0.contains("Mode: Guide") })
 }

@@ -44,6 +44,21 @@ import Testing
         let v = try JSONValue.from(nack)
         #expect(v["scope"]?.string == "escape")
         #expect(v["released"]?.array?.count == 2)
+        let cases: [(NackScope, String)] = [
+            (.userInput, "user-input"),
+            (.pointer, "pointer"),
+            (.keyboard, "keyboard"),
+            (.all, "all"),
+            (.escape, "escape"),
+            (.permission, "permission"),
+        ]
+        for (scope, wire) in cases {
+            let enc = try JSONEncoder().encode(InputNack(scope: scope, cmdIDs: [], released: []))
+            let obj = try #require(JSONSerialization.jsonObject(with: enc) as? [String: Any])
+            #expect(obj["scope"] as? String == wire)
+            let dec = try JSONDecoder().decode(InputNack.self, from: enc)
+            #expect(dec.scope == scope)
+        }
         let r = CommandResults(results: [CommandResult(cmdID: "c1", ok: false, at: 1.25, error: "stale_target")])
         let rv = try JSONValue.from(r)
         #expect(rv["results"]?.array?.first?["error"]?.string == "stale_target")
